@@ -27,6 +27,9 @@
 !/run.bat
 !/tools/
 
+!/Cargo.toml  
+
+
 # 根目录运行产物
 /todo.db-shm
 /todo.db-wal
