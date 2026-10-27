@@ -1,0 +1,963 @@
+# 权限与功能标签页配置。
+
+# === patch-lan-toggle ===
+# 局域网访问开关：
+#   true  = 主服务和离线审核服务监听 0.0.0.0，显示局域网地址，离线审核自动放行防火墙端口。
+#   false = 只监听 127.0.0.1，不显示局域网地址，不放行防火墙端口。
+Network:
+  lan_enabled: false
+#
+# 说明：
+# - Feature_Tab_Visibility：控制用户登录后是否显示对应功能标签页。
+#   true = 显示；false = 不显示。
+# - Administrator_Rights：管理员权限。
+# - Standard_Level_1_User_Privileges：普通一级用户权限。
+# - Standard_Level_2_User_Privileges：普通二级用户权限。
+# - 具体 model.* 权限仍控制标签页内部按钮是否可点击；即使标签页显示，按钮也必须有对应权限才可执行。
+# - Feature_File_Display：控制处理文件区域允许显示的文件名；未配置的功能保持后端默认过滤规则。
+# - Log_Display.max_visual_lines：控制运行日志内框每页最多显示的视觉行数；未配置时程序默认 27 行。
+# - rows_downloaded_file_algorithm：依赖区每页显示的算法下载文件数量；未配置时默认 8 行。
+# - 建议保持权限键名为 ASCII，减少不同编辑器保存 YAML 时的兼容问题。
+Package_Validation:
+  enabled: true
+  rules:
+    - name: 禁止测试站点
+      file: "*.yaml"
+      field: "stationSN"
+      deny_contains:
+        - testCode
+        - demo
+      deny_chars:
+        - "-"
+      min_length: 1
+      max_length: 64
+      message: stationSN 校验失败
+# 后台浏览器自动化不使用系统默认浏览器。
+# 键名使用工作区后端模型 ID；每个模型可以使用自己的浏览器版本和登录数据。
+Browser_Path:
+  annotation: ''  # patch-edge-browser-annotation：留空，由 Python 端优先查找 Microsoft Edge
+  weekly: 'model/Weekly-Report-Print-tag-0.0.8+python/date_review/chrome/chrome.exe'
+# 浏览器用户数据目录固定在这里，登录一次后由后续自动化流程复用。
+# 路径相对于项目根目录；配置优先级高于 RUST_PORTAL_USER_DATA_DIR。
+Browser_User_Data_Dir:
+  annotation: 'model/Model-Annotation-tag-0.1.1+python/chromium_user_data'
+  weekly: 'model/Weekly-Report-Print-tag-0.0.8+python/date_review/chrome/Data'
+rows_downloaded_file_algorithm: 8
+
+# 通用模型标签页。固定标签页仍由 Rust/JavaScript 保持原实现；
+# 这里的模型只需要提供受控 portal_entry.py 入口即可接入网页。
+Weekly_Summary_Owner_Map:
+  # 登录用户名（小写）到中文审核负责人的映射
+  # 管理员账号默认给潘金平，可在运行时按需调整
+  admin: 潘金平
+  panjinping: 潘金平
+  qijiale: 齐佳乐
+
+# 登录用户名（小写）到主题名（Theme.themes 的 key）的映射。
+# 主题名可取值：gray / sepia / violet / slate / solarized / deep
+# 未匹配到的用户名使用 Theme.active 作为默认。
+User_Theme_Map:
+  admin: gray
+  panjinping: gray
+  qijiale: sepia
+
+Tab_content:
+  - id: model_descriptor_updater
+    name: 模型配置
+    description: 按 Algorithm_Order 白名单替换 model_descriptor.yaml 中的 param
+    model_dir: Model_Descriptor_Updater-tag0.0.1+python
+    entry: portal_entry.py
+    Component_elements:
+      import:
+        - id: input_folder
+          name: 导入文件夹
+          kind: folder
+          accept: .pt,.om,.yaml,.yml,.json
+          required: true
+      changes:
+        - id: run
+          name: 执行替换
+          description: 按白名单替换 yaml 中的 param
+          action: run
+      parameters:
+        - id: ability_id
+          name: 能力 ID（仅无锚点时生效）
+          type: text
+          default: ""
+          required: false
+        - id: fhzcn_role
+          name: 分合/储能优先级
+          type: select
+          default: ""
+          options:
+            - value: ""
+              label: （不处理 fhz/cnz）
+            - value: "fhz"
+              label: 分合取版本号大的（另一为储能）
+            - value: "cnz"
+              label: 储能取版本号大的（另一为分合）
+    parameter_combinations:
+      - [ability_id, fhzcn_role]
+    Log_Display: true
+    Display_imported_folder: true
+
+  - id: weekly_summary
+    name: 周会汇总
+    description: 按汇总工作计划，生成会议表述
+    model_dir: Weekly-Summary-Print-tag-0.0.1+python
+    entry: portal_entry.py
+    Component_elements:
+      import:
+        - id: input_file
+          name: 导入工作计划 xlsx
+          kind: file
+          accept: .xlsx
+          required: true
+      changes:
+        - id: meeting
+          name: 会议表述
+          description: 按审核负责人生成详细会议表述
+          action: meeting
+        - id: brief
+          name: 粗略表述
+          description: 按审核负责人生成粗略表述
+          action: brief
+      parameters: []
+    Log_Display: true
+    Display_imported_folder: true
+
+  - id: project_closing_ppt
+    name: 结项报告
+    description: 根据站点 xlsx 生成结项 PPT
+    model_dir: Project_Closing_PPT-tag0.0.1+python
+    entry: portal_entry.py
+    Component_elements:
+      import:
+        - id: input_file
+          name: 导入xlsx
+          kind: file
+          accept: .xlsx
+          required: false
+      changes:
+        - id: generate
+          name: 生成结项 PPT
+          description: 根据站点数据生成 PPT
+          action: generate
+      parameters:
+        - id: station_name
+          name: 站点名称
+          type: text
+          default: ""
+          required: true
+        - id: accuracy_field
+          name: 准确率字段
+          type: select
+          default: 准确率
+          options:
+            - value: 准确率
+              label: 准确率
+            - value: 审核后准确率
+              label: 审核后准确率
+    parameter_combinations:
+      - [station_name, accuracy_field]
+    Log_Display: true
+    Display_imported_folder: true
+    
+  - id: image_filtering
+    name: 图片
+    description: 图片相似分组、模糊图处理和样本报表。
+    model_dir: Image_filtering_processing-tag0.0.1+python
+    entry: portal_entry.py
+    Component_elements:
+      import:
+        - id: image_folder
+          name: 导入图片文件夹
+          kind: folder
+          accept: .png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff
+          required: false
+        - id: image_file
+          name: 导入单张图片
+          kind: file
+          accept: .png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff
+          required: false
+      changes:
+        - id: group_only
+          name: 仅图片分组
+          description: 只生成相似图分组和 XLSX 报表，不删除图片。
+          action: group_only
+        - id: group_and_clean
+          name: 分组并清理
+          description: 生成报表、备份 ZIP，并按参数处理模糊图和组内数量。
+          action: group_and_clean
+        - id: group_and_backup
+          name: 分组并备份
+          description: 生成报表和原图 ZIP，不删除图片。
+          action: group_and_backup
+      parameters:
+        - id: blur_policy
+          name: 模糊图片
+          type: select
+          default: remove
+          options:
+            - value: keep
+              label: 保留
+            - value: remove
+              label: 删除模糊图
+        - id: retention_count
+          name: 每组保留数量
+          type: number
+          default: 3
+          required: true
+        - id: backup_zip
+          name: 生成原图备份 ZIP
+          type: checkbox
+          default: true
+    parameter_combinations:
+      - [blur_policy, retention_count, backup_zip]
+      - [blur_policy, backup_zip]
+    Log_Display: true
+    Latest_temporal_display_file:
+      base: project
+      file: Document/VERSION
+      folder: Document
+      recursive: false
+      extensions: [md, yaml, yml, txt]
+      display_folder: true
+    Display_imported_folder: true
+
+# 登录后功能标签页显示开关。
+Feature_Tab_Visibility:
+  # 管理员：默认显示全部功能标签页。
+  Administrator_Rights:
+    Log_Review: true
+    Model-Annotation: true
+    Offline_Package_Organization: true
+    Weekly-Report-Print: true
+    Trueno-Inference: true
+    image_filtering: false
+    weekly_summary: true
+    project_closing_ppt: true
+    model_descriptor_updater: true
+    
+  # 普通一级：默认部分业务功能标签页。
+  Standard_Level_1_User_Privileges:
+    Log_Review: false
+    Model-Annotation: false
+    Offline_Package_Organization: true
+    Weekly-Report-Print: true
+    Trueno-Inference: true
+    image_filtering: false
+    weekly_summary: true
+    project_closing_ppt: true
+    model_descriptor_updater: true
+
+  # 普通二级：默认显示全部业务功能标签页。
+  Standard_Level_2_User_Privileges:
+    Log_Review: false
+    Model-Annotation: false
+    Offline_Package_Organization: true
+    Weekly-Report-Print: true
+    Trueno-Inference: true
+    image_filtering: true
+    weekly_summary: true
+
+# 处理文件显示白名单。
+# 说明：这里只按文件名匹配，不影响后端任务实际产物；未列出的产物不会出现在“处理文件”列表里。
+# Offline_Package_Organization 不在这里列出，后端仅排除 accuracy_*.zip 和 image_*.zip 等中间产物。
+Feature_File_Display:
+  # Model-Annotation：只显示核心标注产物。
+  Model-Annotation:
+    - 数字-9-模型标注训练清单.xlsx
+    - 数字-1-标注任务明细.txt
+    - 数字-4-模型训练记录.txt
+    - 数字-0-h模式历史学习.json
+
+  # Weekly-Report-Print：只显示周报数据表和待办转换表。
+  Weekly-Report-Print:
+    - old.xlsx
+    - result-2.xlsx
+    - upload-2.xlsx
+
+# 运行日志显示配置。
+Log_Display:
+  # 每页最多显示的视觉行数；可按屏幕空间自行调整，未配置时默认 27。
+  max_visual_lines: 19
+
+# 算法依赖区文件展示配置。
+#            docker ps | grep image
+#            guangfu就是光伏版本
+#            fukong就是辅控版本
+#            pg就是中广核版本
+#            drone就是无人机版本
+#            xy就是新余版本
+# file 为相对于 Cargo.toml 所在目录的路径；class 用于依赖区分类按钮；同一类别的文件按配置顺序显示。
+Document_display:
+  - file: model/Weekly-Report-Print-tag-0.0.8+python/date_review/0Work/result-2.xlsx
+    desc: 站点-算法-模型+达标交付
+    class: examine
+    notes: 该文件可供查看站点算法准确率此类情况，详细到各个站点精细数据
+  - file: model/Weekly-Report-Print-tag-0.0.8+python/date_review/0Work/upload-2.xlsx
+    desc: 站点-算法-模型+更新
+    class: examine
+    notes: 该文件可供查看站点需要更新算法模型情况，以及各个模型准确率、适配度情况。
+  - file: model/Model-Annotation-tag-0.1.1+python/Work-txt/数字-9-模型标注训练清单.xlsx
+    desc: 模型-标注-训练清单
+    class: examine
+    notes: 该文件可供查看标注任务需要更新到算法模型的进度
+
+  - file: sources/tools/20260820-arm-tool.tar.gz
+    desc: 离线站点-升级2233-tool包-arm结构-tag+0820
+    class: upgrade
+    notes: 该文件可供Linux服务结构为Arm的巡视主机升级2233端口网页
+  - file: sources/tools/20260820-tool.tar.gz
+    desc: 离线站点-升级2233-tool包-x86结构-tag+0820
+    class: upgrade
+    notes: 该文件可供Linux服务结构为X86的巡视主机升级2233端口网页
+
+  - file: sources/tools/caiji-0.0.64-guangfu.tar
+    desc: 离线站点-光伏-后端-tag-0.0.64
+    class: upgrade
+    notes: 该文件可供巡视界面为绿色光伏版本的站点升级所需后端+
+  - file: sources/tools/caiji-fukong-0.0.47-fukong.tar
+    desc: 离线站点-辅控-后端-tag-0.0.64
+    class: upgrade
+    notes: 该文件可供巡视界面为蓝色辅控版本的站点升级所需后端
+  - file: sources/tools/caiji-fukong-0.0.47-fukong.tar
+    desc: 离线站点-辅控-后端-tag-0.0.64
+    class: upgrade
+    notes: 该文件可供巡视界面为蓝色辅控版本的站点升级所需后端
+  - file: sources/tools/caiji-0.0.36-xinyu-17.tar
+    desc: 离线站点-发电（新余、渤海）-后端-tag-0.0.36
+    class: upgrade
+    notes: 该文件可供巡视界面为发电界面（新余、渤海）升级所需后端
+  - file: sources/tools/zgh-image-collection-backend-1.0.27-pg.tar
+    desc: 离线站点-中广核-postgreSQL-后端-tag-1.0.27
+    class: upgrade
+    notes: 该文件可供巡视系统配置为PostSQL的中广核站点升级所需后端
+  - file: sources/tools/zgh-image-collection-backend-1.0.16-mysql.tar
+    desc: 离线站点-中广核-mysql-后端-tag-1.0.16
+    class: upgrade
+    notes: 该文件可供巡视系统配置为MySQL的中广核站点升级所需后端
+
+  - file: sources/tools/image-collection-drone-1.0.4-x8664.tar
+    desc: 离线站点-前端-光伏主线、蓝色辅控主线、发电（新余/良村）版本通用-tag-1.0.4
+    class: upgrade
+    notes: 该文件可供巡视系统配置为光伏主线、蓝色辅控主线、发电（新余/良村）所属的站点升级所需前端,不建议光伏和辅控使用
+  - file: sources/tools/image-collection-frontend-algo_86.tar
+    desc: 离线站点-前端-光伏主线、蓝色辅控主线版本通用-tag-0.86
+    class: upgrade
+    notes: 该文件可供巡视系统配置为光伏主线、蓝色辅控所属的站点升级所需前端,优先使用
+  - file: sources/tools/zgh-image-collection-frontend-1.0.2-x86.tar
+    desc: 离线站点-前端-中广核站点pg-mysql通用-tag-1.0.2
+    class: upgrade
+    notes: 该文件可供巡视系统配置为中广核配置PostSQL和MySQL数据库所属的站点升级所需前端
+
+  - file: sources/tools/20261026-algo_tool-x86.zip
+    desc: 离线站点-机械狗-采集-tag-初始接触版本
+    class: upgrade
+    notes: 该文件可供巡视系统配置对应机器狗的离线包采集工具[1.准确率审核展示的是所有请求算法的记录，可以看标定框和算法识别顺序和框 2.采集可以从请求记录里直接采集原图 3.测试可以上传图片测试，红外双光也适配了算法授权，授权可以直接在这完成 4.模型更新，支持直接导入压缩包和模型文件，一键更新，华为显卡会自动量化]
+
+  - file: sources/tools/algokit/algokit.zip
+    desc: 在线上传-通用算法主机接收端-需配置
+    class: backup
+    notes: 该文件可供通用算法主机接收端，用于接收2443上传数据到公司autoedge
+ 
+  - file: sources/tools/algorelay/algo-relay.zip
+    desc: 在线上传-场站笔记本发送端-无需配置
+    class: backup
+    notes: 该文件可供场站笔记本通用发送端端，用于接收2443上传数据到公司autoedge   
+
+  - file: sources/tools/meter_p3/meter_p3.zip
+    desc: 调用代码-表计-开口方向错误-放置覆盖src/algorithm/meter_p3里
+    class: repair
+    notes: 该文件可供场站出现数值标记开口错误以及有载调压取整问题，用于替换老文件实现正常识别开口和对应取整（添加desc同级 rounding_ratio 取整比）   
+
+  - file: sources/codes/meter_digit_p2_slice/meter_digit_p2_slice.zip
+    desc: 调用代码-需求裁决数显前后末端字母-放置添加src/algorithm里
+    class: repair
+    notes: 该文件可供场站出现需求去除英文字母问题，用于创建算法类别实现新识别无英文数显   
+    
+  - file: sources\codes\switch_pgxnbs_p\switch_pgxnbs_p.py
+    desc: 调用代码-需求校准旋钮方向-放置添加src/algorithm/switch_pgxnbs_p里
+    class: repair
+    notes: 该文件可供场站出现需求拍摄角度影响旋钮方向问题，用于依靠四点标定框辅助算法实现方向确定   
+
+# 文件说明区：仅管理员可见。path 相对于 Cargo.toml 所在目录，支持 * 通配单层目录名。
+File_Description:
+  enabled: true
+  # 文件说明区每页显示数量；超过此数量时前端分页。
+  page_rows: 10
+  # 文件说明区只展示这些扩展名；文件夹不受此列表影响。
+  display_extensions:
+    - txt
+    - zip
+    - xlsx
+    - json
+    - log
+    - md
+    - yaml
+    - yml
+    - csv
+  # 打开文件说明区时，超过该天数的内容只提示一次。
+  stale_days: 15
+  # 相对于项目根目录的回收站目录；批量清理只移动，不永久删除。
+  recycle_bin: .portal_recycle
+  roots:
+    - path: model/*/portal_outputs
+      desc: 各模型任务输出
+      recursive: true
+    - path: model/*/portal_inputs
+      desc: 各模型任务输入
+      recursive: true
+    - path: model/*/meter_output_*
+      desc: 表计调试输出
+      recursive: true
+    - path: model/*/newwrap
+      desc: 离线包 newwrap 输出
+      recursive: true
+    - path: model/*/output
+      desc: 离线包或周报输出
+      recursive: true
+    - path: model/*/date_review/0Work
+      desc: 周报基础工作目录
+      recursive: true
+
+    # === appended by patch-file-description-storage ===
+    # 新版导入/产出目录：sources/leaded 与 sources/produced（按模型细分）
+    - path: sources/leaded/log
+      desc: 日志-导入
+      recursive: true
+    - path: sources/leaded/annotation
+      desc: 标注-导入
+      recursive: true
+    - path: sources/leaded/offline
+      desc: 离线包-导入
+      recursive: true
+    - path: sources/leaded/weekly
+      desc: 周报-导入
+      recursive: true
+    - path: sources/leaded/trueno
+      desc: 模型推理-导入
+      recursive: true
+    - path: sources/produced/log
+      desc: 日志-产出
+      recursive: true
+    - path: sources/produced/annotation
+      desc: 标注-产出
+      recursive: true
+    - path: sources/produced/offline
+      desc: 离线包-产出
+      recursive: true
+    - path: sources/produced/weekly
+      desc: 周报-产出
+      recursive: true
+    - path: sources/produced/trueno
+      desc: 模型推理-产出
+      recursive: true
+    # - path: sources/produced/.review_state
+    #   desc: 审核进度快照（服务端 24h 自动清理，手动删除不影响正在运行的任务）
+    #   recursive: false
+
+# 模型推理能力白名单及显示顺序；不在此列表中的能力不显示。
+Algorithm_Order:
+  - id: light_pgdzsd_mn
+    desc: mn屏柜大指示灯状态
+  - id: light_pgxzsd_mn
+    desc: mn屏柜小指示灯状态
+  - id: switch_pgbhyb_mn
+    desc: mn屏柜保护压板状态
+  - id: switch_pgkqkg_mn
+    desc: mn屏柜空开状态
+  - id: switch_pgxnbs_p
+    desc: 屏柜旋钮把手状态
+  - id: switch_cn_other
+    desc: 其他型储能指示
+  - id: switch_fh_other
+    desc: 其他型分合指示
+  - id: person
+    desc: 人员闯入
+  - id: meter_digital_led
+    desc: LED数值显示器读数
+  - id: meter_byq_yw
+    desc: 变压器油温表读数
+
+# 管理员：拥有全部页面、文件、配置、授权码和模型执行权限。
+Administrator_Rights:
+  # 登录与工作区基础权限。
+  auth.login: true
+  auth.register: true
+  auth.logout: true
+  workspace.view: true
+  model.project_closing_ppt.generate: true
+  model.model_descriptor_updater.run: true
+
+  # 文件列表、上传、下载、本机打开和文本读取权限。
+  files.list: true
+  files.upload: true
+  files.download: true
+  files.open: true
+  files.content: true
+  files.description.view: true
+  files.description.delete: true
+
+  # YAML 配置查看与保存权限。
+  config.view: true
+  config.edit: true
+
+  # 注册授权码创建与查看权限；系统会自动保留最新 5 条，旧码自动删除失效。
+  get_verification_code: true
+  view_verification_codes: true
+
+  # Log_Review：日志转换。
+  model.log.convert: true
+  model.log.debug_meter: true
+
+  # Model-Annotation：标注任务采集、模型标注和后处理。
+  model.annotation.task: true
+  model.annotation.model: true
+  model.annotation.sum: true
+  model.annotation.sort: true
+  model.annotation.summary: true
+
+  # Offline_Package_Organization：离线包 1-5 模式。
+  model.offline.mode1: true
+  model.offline.mode2: true
+  model.offline.mode3: true
+  model.offline.mode4: true
+  model.offline.mode5: true
+
+  # Weekly-Report-Print：刷新数据、生成周报和更新待办。
+  model.weekly.refresh: true
+  model.weekly.generate: true
+  model.weekly.todo: true
+
+  # Trueno-Inference：YOLO/OCR 本地单模型推理。
+  model.trueno.infer: true
+  model.image_filtering.group_only: true
+  model.image_filtering.group_and_clean: true
+  model.weekly_summary.meeting: true
+  model.weekly_summary.brief: true
+  model.image_filtering.group_and_backup: true
+
+# 普通一级：默认仅开放日志转换相关能力。
+Standard_Level_1_User_Privileges:
+  # 登录与工作区基础权限。
+  auth.login: true
+  auth.register: true
+  auth.logout: true
+  workspace.view: true
+  model.project_closing_ppt.generate: true
+  model.model_descriptor_updater.run: true
+  
+  # 文件权限；具体可见文件仍受后端按用户/任务产物隔离。
+  files.list: true
+  files.upload: true
+  files.download: true
+  files.open: true
+  files.content: true
+  files.description.view: false
+  files.description.delete: false
+
+  # 普通用户默认不能在线查看或修改 YAML 配置。
+  config.view: false
+  config.edit: false
+
+  # 普通用户默认不能创建或查看注册授权码。
+  get_verification_code: false
+  view_verification_codes: false
+
+  # Log_Review：日志转换。
+  model.log.convert: true
+  model.log.debug_meter: true
+
+  # Model-Annotation：标注任务采集、模型标注和后处理。
+  model.annotation.task: false
+  model.annotation.model: false
+  model.annotation.sum: false
+  model.annotation.sort: false
+  model.annotation.summary: false
+
+  # Offline_Package_Organization：离线包 1-5 模式。
+  model.offline.mode1: true
+  model.offline.mode2: true
+  model.offline.mode3: true
+  model.offline.mode4: true
+  model.offline.mode5: true
+
+  # Weekly-Report-Print：刷新数据、生成周报和更新待办。
+  model.weekly.refresh: true
+  model.weekly.generate: true
+  model.weekly.todo: true
+
+  # Trueno-Inference：YOLO/OCR 本地单模型推理。
+  model.trueno.infer: true
+  model.image_filtering.group_only: false
+  model.image_filtering.group_and_clean: false
+  model.weekly_summary.meeting: true
+  model.weekly_summary.brief: true
+  model.image_filtering.group_and_backup: false
+  
+# 普通二级：默认开放全部业务模型，但不开放配置与授权码管理。
+Standard_Level_2_User_Privileges:
+  # 登录与工作区基础权限。
+  auth.login: true
+  auth.register: true
+  auth.logout: true
+  workspace.view: true
+
+  # 文件权限；具体可见文件仍受后端按用户/任务产物隔离。
+  files.list: true
+  files.upload: true
+  files.download: true
+  files.open: true
+  files.content: true
+  files.description.view: false
+  files.description.delete: false
+
+  # 普通用户默认不能在线查看或修改 YAML 配置。
+  config.view: false
+  config.edit: false
+
+  # 普通用户默认不能创建或查看注册授权码。
+  get_verification_code: false
+  view_verification_codes: false
+
+  # Log_Review：日志转换。
+  model.log.convert: true
+  model.log.debug_meter: true
+
+  # Model-Annotation：标注任务采集、模型标注和后处理。
+  model.annotation.task: true
+  model.annotation.model: true
+  model.annotation.sum: true
+  model.annotation.sort: true
+  model.annotation.summary: true
+
+  # Offline_Package_Organization：离线包 1-5 模式。
+  model.offline.mode1: true
+  model.offline.mode2: true
+  model.offline.mode3: true
+  model.offline.mode4: true
+  model.offline.mode5: true
+
+  # Weekly-Report-Print：刷新数据、生成周报和更新待办。
+  model.weekly.refresh: true
+  model.weekly.generate: true
+  model.weekly.todo: true
+
+  # Trueno-Inference：YOLO/OCR 本地单模型推理。
+  model.trueno.infer: true
+  model.image_filtering.group_only: true
+  model.image_filtering.group_and_clean: true
+  model.weekly_summary.meeting: true
+  model.weekly_summary.brief: true
+  model.image_filtering.group_and_backup: true
+
+# 主题配色：active 指向 themes 中的某一项，可在运行时切换。
+# bg 底层背景、bg_alt 卡片背景、bg_soft 次级卡片/输入框背景、
+# focus 聚焦/主按钮色、focus_alt 渐变辅助色、
+# text/text_dim/text_mute 三级文字色、line 边框色。
+Theme:
+  active: gray      # 换成 gray / slate / solarized / sepia
+  themes:
+    deep:
+      bg: '#1F2020'
+      bg_alt: '#2A2B2B'
+      bg_soft: '#353636'
+      focus: '#165D5D'
+      focus_alt: '#1E7A7A'
+      text: '#E8EDED'
+      text_dim: '#A0A8A8'
+      text_mute: '#707878'
+      line: '#3A3C3C'
+    violet:
+      bg: '#0b0f17'
+      bg_alt: '#111827'
+      bg_soft: '#1a2230'
+      focus: '#8b5cf6'
+      focus_alt: '#6366f1'
+      text: '#e8edf5'
+      text_dim: '#94a3b8'
+      text_mute: '#64748b'
+      line: '#2c3648'
+    gray:
+      bg: '#3C3C3C'
+      bg_alt: '#484848'
+      bg_soft: '#545454'
+      focus: '#97999D'
+      focus_alt: '#B8BABE'
+      text: '#E5E7EB'
+      text_dim: '#AEB5BD'
+      text_mute: '#8F9AA5'
+      line: '#555555'
+    slate:
+      bg: '#2E3440'
+      bg_alt: '#3B4252'
+      bg_soft: '#434C5E'
+      focus: '#88C0D0'
+      focus_alt: '#8FBCBB'
+      text: '#ECEFF4'
+      text_dim: '#D8DEE9'
+      text_mute: '#81A1C1'
+      line: '#4C566A'
+    solarized:
+      bg: '#002B36'
+      bg_alt: '#073642'
+      bg_soft: '#0A4A5A'
+      focus: '#268BD2'
+      focus_alt: '#2AA198'
+      text: '#EEE8D5'
+      text_dim: '#93A1A1'
+      text_mute: '#657B83'
+      line: '#09434A'
+    sepia:
+      bg: '#F7F8FA'
+      bg_alt: '#FFFFFF'
+      bg_soft: '#EEF1F5'
+      focus: '#2563EB'
+      focus_alt: '#1D4ED8'
+      text: '#1F2933'
+      text_dim: '#52606D'
+      text_mute: '#7B8794'
+      line: '#D9E2EC'
+
+# 顶栏休闲动画。
+# enabled: 是否显示。animation: 内置动画名（pelican_bike / dino_run / duck_swim / none）。
+Topbar_Fun:
+  enabled: true
+  animation: pelican_bike
+
+# 模型推理画布上的覆盖层（标定框、点绘制）样式。
+# radius：基础像素半径。radius_ratio：随图缩放，实际半径 = max(radius, 图宽 / radius_ratio)。
+# color：标定框边线、标定点、点绘制点的颜色。label_color：点序号的文字颜色。
+Trueno_Points:
+  radius: 3
+  radius_ratio: 320
+  color: '#7dd3fc'
+  label_color: '#ffffff'
+  # 是否显示推理结果面板。默认 false，只看推理图上的标注即可。
+  show_result: true
+
+# === appended by patch-storage-paths ===
+# 导入/产出目录（相对项目根）。前端可见路径相对项目根。
+Storage:
+  import_root: sources/leaded
+  output_root: sources/produced
+  import_layout: "{model}/{user}/{upload_id}"
+  output_layout: "{model}/{user}/{job_id}"
+
+
+# === appended by patch-file-display-rules ===
+# 处理文件区最后一层过滤。
+#  - hide：隐藏指定文件名（glob，大小写不敏感）；目录不参与过滤。
+#  - rename：命中文件名时，网页显示改为 display；原名仍在 tooltip 中显示。
+#  - common 对所有模型生效；models 按模型 id 覆盖。
+#  - 全部留空时不改变现有行为。
+File_Display_Rules:
+  common:
+    hide: 
+      - "model_descriptor_original.yaml"
+    # 示例：
+      - "*.jpg"
+      - "*.png"
+      - "*.html"
+      - "*.pt"
+      - "*.om"
+      - "image_result_*.zip"
+      - "accuracy_*.zip"
+      - "工作计划.xlsx"
+      - "upload.xlsx"
+      - "*.txt"
+    rename: 
+    # 示例：
+      - pattern: "result-2.xlsx"
+        display: "站点信息更新文件.xlsx"
+      - pattern: "old.xlsx"
+        display: "上周站点信息文件.xlsx"
+      - pattern: "upload-2.xlsx"
+        display: "站点参考更新文件.xlsx"
+  models: {}
+  # 按模型覆盖示例：
+  # models:
+  #   weekly:
+  #     hide:
+  #       - "*.png"
+  #     rename:
+  #       - pattern: "upload-*.xlsx"
+  #         display: "待办文件.xlsx"
+
+
+# === appended by patch-admin-jobs-v2 ===
+# 授权管理页“后台任务”区块。
+# refresh_seconds:
+#   0  = 不轮询（默认）；只在切到授权管理页时拉一次。
+#   N  = 在授权管理页激活时每 N 秒拉一次；切走即停。
+Admin_Jobs:
+  refresh_seconds: 0
+
+
+# === appended by patch-offline-algorithm-config ===
+# 离线包工具生成"<stationName>-算法类别配置.xlsx"时使用的 config 文件。
+# 相对路径相对于 model/Offline_Package_Organization-tag-0.0.12+python/ 解析。
+# 留空或删除该配置时默认使用 config-1.yaml。
+Offline_Algorithm_Config:
+  config_file: config-1.yaml
+
+# === patch-log-filter-config ===
+# 运行日志过滤配置。
+# enabled:        false 时所有日志原样显示（不过滤）
+# always_keep_url: true 时含 http:// 或 https:// 的行强制保留
+# patterns:       glob 通配符匹配（* 任意长度，? 单字符，大小写不敏感），
+#                 命中任一 pattern 的行才保留。
+# 修改后需 cargo build --release 重启服务生效。
+# === patch-log-filter-per-model ===
+# 按 model 选择日志过滤规则。
+#   default_profile：未在 models 中列出的 model 使用此 profile。
+#   models         ：每个 model 使用哪套 profile（通用 tab 也在这里配）。
+#   profiles       ：规则集合。mode=allow_all 完全放行；mode=whitelist 走白名单。
+# 兼容：profile 找不到时回退到下面的全局 patterns / always_keep_url。
+Log_Filter:
+  enabled: true
+  default_profile: standard
+  models:
+    log: standard
+    annotation: annotation_verbose
+    offline: allow_all
+    weekly: standard
+    trueno: allow_all
+    image_filtering: standard
+    weekly_summary: standard
+    project_closing_ppt: standard
+    model_descriptor_updater: standard
+  profiles:
+    allow_all:
+      mode: allow_all
+    standard:
+      mode: whitelist
+      always_keep_url: true
+      patterns:
+        - "[INFO]*"
+        - "[OK]*"
+        - "[ERROR]*"
+        - "[WARN]*"
+        - "[FATAL]*"
+        - "[已保存]*"
+        - "[已生成]*"
+        - "[上传]*"
+        - "[推理]*"
+        - "[局域网Web]*"
+        - "[局域网临时表]*"
+        - "[数据源]*"
+        - "[剪贴板*"
+        - "▶*"
+        - "↳*"
+        - "✓*"
+        - "✗*"
+        - "*开始执行*"
+        - "*已排队*"
+        - "*处理完成*"
+        - "*任务已终止*"
+        - "*已被终止*"
+        - "*用户已取消*"
+        - "*调用 Python*"
+        - "*调用 Trueno*"
+        - "*通用模型：*"
+        - "*同步完成*"
+        - "*已同步*"
+        - "*已生成*"
+        - "*已保存*"
+        - "*已输出*"
+        - "*已写入*"
+        - "*已导入*"
+        - "*推理图片已输出*"
+        - "*导出完成*"
+        - "*上传完成*"
+        - "*下载完成*"
+        - "*失败*"
+        - "*错误*"
+        - "*退出码*"
+        - "*超时*"
+        - "*未找到*"
+        - "*无法*"
+        - "*未实现*"
+        - "*Traceback*"
+        - "*Exception*"
+        - "*Error:*"
+    annotation_verbose:
+      mode: whitelist
+      always_keep_url: true
+      patterns:
+        - "[INFO]*"
+        - "[OK]*"
+        - "[ERROR]*"
+        - "[WARN]*"
+        - "[Chrome]*"
+        - "[DrissionPage]*"
+        - "[Chromium]*"
+        - "*浏览器*"
+        - "*chromium*"
+        - "*已排队*"
+        - "*处理完成*"
+        - "*失败*"
+        - "*错误*"
+        - "*Traceback*"
+        - "*Exception*"
+        - "*Error:*"
+  # 向后兼容（profile 找不到时的全局默认）
+  always_keep_url: true
+  patterns:
+    - "[INFO]*"
+    - "[OK]*"
+    - "[ERROR]*"
+    - "[WARN]*"
+    - "[FATAL]*"
+    - "[已保存]*"
+    - "[已生成]*"
+    - "[上传]*"
+    - "[推理]*"
+    - "[局域网Web]*"
+    - "[局域网临时表]*"
+    - "[数据源]*"
+    - "[剪贴板*"
+    - "▶*"
+    - "↳*"
+    - "✓*"
+    - "✗*"
+    - "*开始执行*"
+    - "*已排队*"
+    - "*处理完成*"
+    - "*任务已终止*"
+    - "*已被终止*"
+    - "*用户已取消*"
+    - "*调用 Python*"
+    - "*调用 Trueno*"
+    - "*通用模型：*"
+    - "*同步完成*"
+    - "*已同步*"
+    - "*已生成*"
+    - "*已保存*"
+    - "*已输出*"
+    - "*已写入*"
+    - "*已导入*"
+    - "*推理图片已输出*"
+    - "*导出完成*"
+    - "*上传完成*"
+    - "*下载完成*"
+    - "*失败*"
+    - "*错误*"
+    - "*退出码*"
+    - "*超时*"
+    - "*未找到*"
+    - "*无法*"
+    - "*未实现*"
+    - "*Traceback*"
+    - "*Exception*"
+    - "*Error:*"
+
+# === patch-workload-record ===
+# 工作量记录文件（离线包工具 m/h 模式成功后按用户刷新）。
+# retention_days: 保留天数；超过该天数的整周 sheet 会被删除，
+# 对应周的图片目录也会一起删除。
+Workload_Record:
+  enabled: true
+  retention_days: 21

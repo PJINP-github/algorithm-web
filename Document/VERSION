@@ -1,0 +1,1 @@
+0.0.8 tag+新增发布迁移脚本tools/publish.ps1：首次发布可完整复制业务数据，后续默认只更新代码、配置和模型；发布前生成校验清单和目标备份，复制失败自动回滚；改造run.bat为发布端cargo run --release启动并通过RUST_PORTAL_PROJECT_ROOT隔离运行路径

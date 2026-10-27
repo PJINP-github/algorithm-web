@@ -1,0 +1,292 @@
+# model_descriptor.yaml 参数替换工具配置
+
+# 需要识别的模型文件后缀（不区分大小写）
+model_file_suffixes:
+  - .pt
+  - .om
+
+# 导入文件夹中目标 yaml 的文件名
+model_descriptor_name: model_descriptor.yaml
+
+# 替换后的新文件名称；原文件仍以 model_descriptor_name 命名保留在输出文件夹中
+output_yaml_name: model_descriptor.yaml
+
+# 输出打包文件夹前缀；实际名称为 <prefix>_<YYYYMMDD_HHMM>
+output_folder_prefix: model_descriptor_pack
+
+# ── 歧义锚点（fhz_param / cnz_param 共享 at-det-fhzcn.m）─────────────
+# 0 个候选文件    -> 两个锚点都跳过。
+# 1 个候选文件    -> 按用户选择归 fhz_param 或 cnz_param，另一个跳过。
+# 2 个候选文件    -> 按用户选择，版本号大的归所选锚点，另一个归另一锚点。
+# ≥3 个候选文件   -> 日志警告后跳过所有歧义锚点。
+#
+# 下拉框参数 id 由 ambiguous_role_param 指定（默认 fhzcn_role），可选值：
+#   "fhz" —— 分合取版本号大的（单个文件时，该文件归分合）
+#   "cnz" —— 储能取版本号大的（单个文件时，该文件归储能）
+#   其他或空 —— 不处理 fhz/cnz
+ambiguous_substring: at-det-fhzcn.m
+ambiguous_role_param: fhzcn_role
+ambiguous_anchors:
+  - anchor: fhz_param
+  - anchor: cnz_param
+ambiguous_max_imports: 2
+
+# ── 能力白名单 ────────────────────────────────────────────────────────
+Algorithm_Order:
+  - id: all_qxsb
+    desc: 外观识别
+    substring: at-det-sub-wgsb.m
+
+  - id: sly_dmyw
+    desc: 地面油污
+    substring: at-det-dmyw.m
+
+  - id: light_pgdzsd_mn
+    desc: mn屏柜大指示灯状态
+    substring: at-det-pg.m
+
+  - id: light_pgxzsd_mn
+    desc: mn屏柜小指示灯状态
+    substring: at-det-pg.m
+
+  - id: switch_pgbhyb_mn
+    desc: mn屏柜保护压板状态
+    substring: at-det-pg.m
+
+  - id: switch_pgkqkg_mn
+    desc: mn屏柜空开状态
+    substring: at-det-pg.m
+
+  - id: switch_pgxnbs_p
+    desc: 屏柜旋钮把手状态
+    substring: at-pose-pgxnbs.m
+
+  - id: meter_blq_xl
+    desc: 避雷器泄漏电流表读数
+    pipelines:
+      1:
+        substring: at-pmcnc-single.m-pmcnc-pose-meter-single
+      2:
+        substring: at-pmcnc-single.m-pmcnc-pose-pointer-single
+      3:
+        substring: at-pmcnc-single.m-pmcnc-pose-marks-single
+
+  - id: meter_byq_zzyw
+    desc: 变压器指针油位表读数
+    pipelines:
+      1:
+        substring: at-pmcnc-single.m-pmcnc-pose-meter-single
+      2:
+        substring: at-pmcnc-single.m-pmcnc-pose-pointer-single
+      3:
+        substring: at-pmcnc-single.m-pmcnc-pose-marks-single
+
+  - id: meter_byq_yw
+    desc: 变压器油温表读数
+    pipelines:
+      1:
+        substring: at-pmcnc-single.m-pmcnc-pose-meter-single
+      2:
+        substring: at-pmcnc-single.m-pmcnc-pose-pointer-single
+      3:
+        substring: at-pmcnc-single.m-pmcnc-pose-marks-single
+
+  - id: meter_dldyb
+    desc: 电流电压表读数
+    pipelines:
+      1:
+        substring: at-pmcnc-single.m-pmcnc-pose-meter-single
+      2:
+        substring: at-pmcnc-single.m-pmcnc-pose-pointer-single
+      3:
+        substring: at-pmcnc-single.m-pmcnc-pose-marks-single
+
+  - id: meter_sf6_qy
+    desc: SF6压力表读数识别
+    pipelines:
+      1:
+        substring: at-pmcnc-single.m-pmcnc-pose-meter-single
+      2:
+        substring: at-pmcnc-single.m-pmcnc-pose-pointer-single
+      3:
+        substring: at-pmcnc-single.m-pmcnc-pose-marks-single
+
+  - id: meter_tgywj
+    desc: 套管指针油位计读数
+    pipelines:
+      1:
+        substring: at-pmcnc-single.m-pmcnc-pose-meter-single
+      2:
+        substring: at-pmcnc-single.m-pmcnc-pose-pointer-single
+      3:
+        substring: at-pmcnc-single.m-pmcnc-pose-marks-single
+
+  - id: meter_yzty_dw
+    desc: 有载调压档位表读数
+    pipelines:
+      1:
+        substring: at-pmcnc-single.m-pmcnc-pose-meter-single
+      2:
+        substring: at-pmcnc-single.m-pmcnc-pose-pointer-single
+      3:
+        substring: at-pmcnc-single.m-pmcnc-pose-marks-single
+
+  - id: meter_blq_zzjs
+    desc: 避雷器指针计数器读数
+    pipelines:
+      1:
+        substring: at-pmdnc-obb.m-pmd-det-meter
+      2:
+        substring: at-pmdnc-obb.m-pmd-pose-pointer
+      3:
+        substring: at-pmdnc-obb.m-pmd-obb-meter
+      4:
+        substring: at-pmdnc-paddleocr.m-pmd-paddleocr-meter
+
+  - id: meter_byq_yzywsc
+    desc: 变压器油枕油位视窗读数
+    substring: at-lrm.m-lrm-pose-meter
+
+  - id: meter_ct_pt
+    desc: CT_PT油位窗读数
+    substring: at-lrm.m-lrm-pose-meter
+
+  - id: meter_gsywj
+    desc: 变压器管式油位计读数
+    substring: at-lrm.m-lrm-pose-meter
+
+  - id: meter_tgywc
+    desc: 套管油位窗读数
+    substring: at-lrm.m-lrm-pose-meter
+
+  - id: meter_digital_blqgl
+    desc: 避雷器滚轮计数器读数
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_digital_dlb
+    desc: 数显电流表
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_digital_dyb
+    desc: 数显电压表
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_digital_ylb
+    desc: 数显压力表
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_kgg_envTemp
+    desc: 数显温度读数
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_kgg_envHum
+    desc: 数显湿度读数
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_digital_xl_lastA
+    desc: 数显避雷器泄漏电流实时值
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_digital_xl_times
+    desc: 数显避雷器动作次数
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_digital_yztygl
+    desc: 有载调压表调节次数表
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: meter_digital_led
+    desc: LED数值显示器读数
+    pipelines:
+      1:
+        substring: at-dm-common.m-dm-seg-meter-common
+      2:
+        substring: at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr
+
+  - id: switch_cn_other
+    desc: 其他型储能指示
+    substring: at-det-fhzcn.m
+
+  - id: switch_fh_other
+    desc: 其他型分合指示
+    substring: at-det-fhzcn.m
+
+  - id: isolator_glkg
+    desc: 隔离开关状态识别
+    substring: at-det-isolator.m
+
+  - id: isolator_jddz_p
+    desc: 接地刀闸状态
+    substring: at-pose-jddz.m
+
+  - id: wcaqm
+    desc: 未穿安全帽
+    substring: at-det-wcgzaqm.m
+
+  - id: wcgz
+    desc: 未穿工装
+    substring: at-det-wcgzaqm.m
+
+  - id: person
+    desc: 人员闯入
+    substring: at-det-person.m-yolov8det-person
+
+  - id: yxcr
+    desc: 越线闯入
+    substring: at-det-person.m-yolov8det-person
+
+  - id: fire
+    desc: 明火
+    substring: at-det-hzyw.m
+
+  - id: smoke
+    desc: 烟雾
+    substring: at-det-hzyw.m
+
+  - id: hzyw
+    desc: 火灾烟雾
+    substring: at-det-hzyw.m
+
+  - id: wcaqd
+    desc: 未穿安全带
+    substring: at-det-person-wcaqd
+
+# === patch-model-descriptor-updater-v1 ===
+# 是否启用附加 yaml（与 model_descriptor.yaml 同目录，字典序第一个 yaml/yml）。
+attach_yaml_enabled: true
