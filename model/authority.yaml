@@ -343,10 +343,12 @@ Document_display:
     desc: 离线站点-前端-光伏主线、蓝色辅控主线、发电（新余/良村）版本通用-tag-1.0.4
     class: upgrade
     notes: 该文件可供巡视系统配置为光伏主线、蓝色辅控主线、发电（新余/良村）所属的站点升级所需前端,不建议光伏和辅控使用
+
   - file: sources/tools/image-collection-frontend-algo_86.tar
     desc: 离线站点-前端-光伏主线、蓝色辅控主线版本通用-tag-0.86
     class: upgrade
     notes: 该文件可供巡视系统配置为光伏主线、蓝色辅控所属的站点升级所需前端,优先使用
+
   - file: sources/tools/zgh-image-collection-frontend-1.0.2-x86.tar
     desc: 离线站点-前端-中广核站点pg-mysql通用-tag-1.0.2
     class: upgrade
@@ -355,7 +357,8 @@ Document_display:
   - file: sources/tools/20261026-algo_tool-x86.zip
     desc: 离线站点-机械狗-采集-tag-初始接触版本
     class: upgrade
-    notes: 该文件可供巡视系统配置对应机器狗的离线包采集工具[1.准确率审核展示的是所有请求算法的记录，可以看标定框和算法识别顺序和框 2.采集可以从请求记录里直接采集原图 3.测试可以上传图片测试，红外双光也适配了算法授权，授权可以直接在这完成 4.模型更新，支持直接导入压缩包和模型文件，一键更新，华为显卡会自动量化]
+    notes: 该文件可供巡视系统配置对应机器狗的离线包采集工具 
+    #[1.准确率审核展示的是所有请求算法的记录，可以看标定框和算法识别顺序和框 2.采集可以从请求记录里直接采集原图 3.测试可以上传图片测试，红外双光也适配了算法授权，授权可以直接在这完成 4.模型更新，支持直接导入压缩包和模型文件，一键更新，华为显卡会自动量化]
 
   - file: sources/tools/algokit/algokit.zip
     desc: 在线上传-通用算法主机接收端-需配置
@@ -367,11 +370,16 @@ Document_display:
     class: backup
     notes: 该文件可供场站笔记本通用发送端端，用于接收2443上传数据到公司autoedge   
 
-  - file: sources/tools/meter_p3/meter_p3.zip
+  - file: sources/codes/meter_p3/meter_p3.zip
     desc: 调用代码-表计-开口方向错误-放置覆盖src/algorithm/meter_p3里
     class: repair
-    notes: 该文件可供场站出现数值标记开口错误以及有载调压取整问题，用于替换老文件实现正常识别开口和对应取整（添加desc同级 rounding_ratio 取整比）   
+    notes: 该文件可供场站出现数值标记开口错误问题，用于替换老文件实现正常识别开口
 
+  - file: sources/codes/meter_p3_yztydw/meter_p3.py
+    desc: 调用代码-表计-取整数值错误-放置覆盖src/algorithm/meter_p3_yztydw里
+    class: repair
+    notes: 该文件可供场站出现有载调压取整不规范问题，用于替换老文件实现对应取整（添加desc同级 rounding_ratio 取整比）   
+    
   - file: sources/codes/meter_digit_p2_slice/meter_digit_p2_slice.zip
     desc: 调用代码-需求裁决数显前后末端字母-放置添加src/algorithm里
     class: repair
