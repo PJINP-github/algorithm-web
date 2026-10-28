@@ -20,6 +20,10 @@ from typing import Any
 from annotation_db import AnnotationDatabase
 
 
+class TestCodePackageRejected(ValueError):
+    """压缩包命中测试环境元数据，属于业务拒绝，不打印 traceback。"""
+
+
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SOURCES = ROOT / "sources"
 DEFAULT_OUTPUT = ROOT / "output"
@@ -1660,7 +1664,13 @@ def main() -> int:
                 result.copied_images,
             )
         return 0
-    except Exception:
+    except Exception as exc:
+        # 注意：python rebuild_sources.py 时本文件以 __main__ 加载，
+        # 而 interactive_mode 以 rebuild_sources 名字重复导入本模块，
+        # 导致 TestCodePackageRejected 是不同 class 对象。
+        # 因此用类名判断，不用 class 身份判断。
+        if type(exc).__name__ == "TestCodePackageRejected":
+            return 1
         logging.exception("处理失败")
         return 1
 

@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from annotation_db import AnnotationDatabase, find_metadata_value
+from rebuild_sources import TestCodePackageRejected
 
 
 _MISSING_IMAGE_CACHE: bytes | None = None
@@ -3124,6 +3125,83 @@ def is_complete_outer_zip(path: Path) -> bool:
     return len(names) == 2 and all(OUTER_INNER_PATTERN.match(name) for name in names)
 
 
+TEST_CODE_METADATA = {
+    "projectSN": "testCode",
+    "stationSN": "testCode",
+    "stationName": "测试环境",
+}
+
+
+def _metadata_matches_test_code(doc: Any) -> dict[str, str] | None:
+    if not isinstance(doc, dict):
+        return None
+    matched: dict[str, str] = {}
+    for field, expected in TEST_CODE_METADATA.items():
+        if doc.get(field) == expected:
+            matched[field] = expected
+    return matched or None
+
+
+def _package_test_code_hits(package_path: Path) -> list[tuple[str, dict[str, str]]]:
+    """返回命中的 (内层包/文件名, 字段字典)；空列表表示未命中。"""
+    import io
+
+    hits: list[tuple[str, dict[str, str]]] = []
+    try:
+        with zipfile.ZipFile(package_path) as outer:
+            for inner_name in outer.namelist():
+                if not inner_name.lower().endswith(".zip"):
+                    continue
+                try:
+                    inner_bytes = outer.read(inner_name)
+                except (OSError, zipfile.BadZipFile):
+                    continue
+                try:
+                    with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
+                        targets = {
+                            name.rsplit("/", 1)[-1].lower(): name
+                            for name in inner.namelist()
+                            if name.rsplit("/", 1)[-1].lower()
+                            in ("accuracy.json", "image.json")
+                        }
+                        for target_name in targets.values():
+                            try:
+                                doc = json.loads(
+                                    inner.read(target_name).decode("utf-8-sig")
+                                )
+                            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                                continue
+                            matched = _metadata_matches_test_code(doc)
+                            if matched:
+                                hits.append(
+                                    (f"{inner_name}/{target_name}", matched)
+                                )
+                except zipfile.BadZipFile:
+                    continue
+    except (OSError, zipfile.BadZipFile) as exc:
+        logging.warning(
+            "检查测试环境元数据时无法打开压缩包: %s (%s)", package_path, exc
+        )
+    return hits
+
+
+def enforce_no_test_code_package(package_path: Path) -> None:
+    """accuracy.json 或 image.json 任一字段命中 testCode/测试环境即拒绝。"""
+    hits = _package_test_code_hits(package_path)
+    if not hits:
+        return
+    first_source, first_matched = hits[0]
+    fields = ",".join(first_matched.keys())
+    logging.warning(
+        "场站码不规范（%s 命中 testCode/测试环境），已拒绝进入 m/h 模式: %s",
+        fields,
+        first_source,
+    )
+    raise TestCodePackageRejected(
+        f"场站码不规范（{fields} 命中 testCode/测试环境），已拒绝进入 m/h 模式"
+    )
+
+
 def prepare_package_for_review(
     package_path: Path,
     output_dir: Path,
@@ -3133,6 +3211,7 @@ def prepare_package_for_review(
 ) -> Path:
     if not force_rebuild and is_complete_outer_zip(package_path):
         logging.info("m 模式上传完整外层 ZIP，直接进入标注: %s", package_path)
+        enforce_no_test_code_package(package_path)
         return package_path
 
     from rebuild_sources import load_bool_config, load_keywords, process_outer_zip
@@ -3154,6 +3233,7 @@ def prepare_package_for_review(
     if len(result.output_zips) != 1:
         raise ValueError(f"上传离线包整理后输出数量异常: {len(result.output_zips)}")
     logging.info("m 模式上传离线包整理完成: %s", result.output_zips[0])
+    enforce_no_test_code_package(result.output_zips[0])
     return result.output_zips[0]
 
 
