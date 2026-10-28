@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from annotation_db import AnnotationDatabase
+from annotation_db import AnnotationDatabase, find_metadata_value
 
 
 _MISSING_IMAGE_CACHE: bytes | None = None
@@ -430,6 +430,32 @@ HTML_PAGE = r"""<!doctype html>
       color: var(--text);
       padding: 2px 5px;
     }
+    .metadata-editor {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin-bottom: 6px;
+    }
+    .metadata-input {
+      width: 100%;
+      height: 20px;
+      padding: 0 4px;
+      font: inherit;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      border-radius: 3px;
+      background: var(--panel-strong);
+      color: var(--text);
+      outline: none;
+      box-sizing: border-box;
+    }
+    .metadata-input::placeholder {
+      color: var(--muted);
+      font-size: 10px;
+    }
+    .metadata-input:focus {
+      border-color: var(--blue);
+    }
     .status-actions {
       display: grid;
       gap: 8px;
@@ -583,12 +609,16 @@ HTML_PAGE = r"""<!doctype html>
 <body>
   <main class="app">
     <header class="topbar">
-      <div class="brand">巡视点位确认</div>
       <div id="topStats" class="top-stats"></div>
       <div id="statusSummary" class="status-summary"></div>
     </header>
     <section class="workspace">
       <aside class="info-panel">
+        <div class="metadata-editor">
+          <input id="projectSNInput" class="metadata-input" type="text" placeholder="projectSN" title="projectSN" data-field="projectSN" autocomplete="off">
+          <input id="stationSNInput" class="metadata-input" type="text" placeholder="stationSN" title="stationSN" data-field="stationSN" autocomplete="off">
+          <input id="stationNameInput" class="metadata-input" type="text" placeholder="stationName" title="stationName" data-field="stationName" autocomplete="off">
+        </div>
         <div class="search-row">
           <input id="pointSearchInput" type="search" placeholder="搜索点位名称，回车跳转" autocomplete="off">
           <button id="pointSearchButton" type="button">搜索</button>
@@ -823,8 +853,51 @@ HTML_PAGE = r"""<!doctype html>
       );
     }
 
+    function applyMetadataInputs(metadata) {
+      const fields = ['projectSN', 'stationSN', 'stationName'];
+      fields.forEach(field => {
+        const input = document.getElementById(field + 'Input');
+        if (!input) return;
+        const lastSynced = input.dataset.lastSynced;
+        if (lastSynced !== undefined && input.value !== lastSynced) return;
+        const newValue = String(metadata?.[field] ?? '');
+        input.value = newValue;
+        input.dataset.lastSynced = newValue;
+      });
+    }
+    async function saveMetadataField(field) {
+      const input = document.getElementById(field + 'Input');
+      if (!input) return;
+      const value = input.value.trim();
+      const lastSynced = input.dataset.lastSynced || '';
+      if (!value) {
+        input.value = lastSynced;
+        showNotice(field + ' 不能为空', true);
+        return;
+      }
+      if (value === lastSynced) return;
+      try {
+        const response = await fetch('/api/update-metadata', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({field, value})
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          input.value = lastSynced;
+          throw new Error(result.error || '保存失败');
+        }
+        input.dataset.lastSynced = value;
+        input.value = value;
+        showNotice(field + ' 已保存');
+      } catch (error) {
+        input.value = lastSynced;
+        showNotice(error.message, true);
+      }
+    }
     function applyState(state) {
       app.categories = state.categories || [];
+      applyMetadataInputs(state.metadata);
       app.defaultZoom = Number(state.defaultZoom || 1);
       app.recognitionRedKeywords = Array.isArray(state.recognitionRedKeywords) ? state.recognitionRedKeywords : [];
       app.pointNameRedKeywords = Array.isArray(state.pointNameRedKeywords) ? state.pointNameRedKeywords : [];
@@ -1545,6 +1618,19 @@ HTML_PAGE = r"""<!doctype html>
         btn.textContent = "搜索";
       }
     }
+    ['projectSN', 'stationSN', 'stationName'].forEach(field => {
+      const input = document.getElementById(field + 'Input');
+      if (!input) return;
+      input.addEventListener('blur', () => {
+        saveMetadataField(field).catch(error => showNotice(error.message, true));
+      });
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          input.blur();
+        }
+      });
+    });
     $("pointSearchButton").addEventListener("click", () => {
       searchPointName().catch(error => showNotice(error.message, true));
     });
@@ -3380,6 +3466,18 @@ def all_marked(accuracy: dict[str, Any]) -> bool:
     return bool(categories) and all(item["auditStatus"] != 0 for category in categories for item in category["images"])
 
 
+def inject_metadata(obj: Any, metadata: dict[str, str]) -> Any:
+    """递归替换已存在的 projectSN/stationSN/stationName 字段，不新增 key。"""
+    if isinstance(obj, dict):
+        for key in list(obj.keys()):
+            if key in metadata and isinstance(obj[key], str):
+                obj[key] = metadata[key]
+            else:
+                obj[key] = inject_metadata(obj[key], metadata)
+        return obj
+    if isinstance(obj, list):
+        return [inject_metadata(item, metadata) for item in obj]
+    return obj
 def export_reviewed_package(
     input_package: Path,
     output_root: Path,
@@ -3387,6 +3485,7 @@ def export_reviewed_package(
     save_problem_images: bool,
     source_accuracy_root: Path | None = None,
     source_image_root: Path | None = None,
+    metadata: dict[str, str] | None = None,
 ) -> Path:
     timestamp = datetime.now().replace(microsecond=0)
     stamp = timestamp.strftime("%Y%m%d%H%M%S")
@@ -3414,13 +3513,28 @@ def export_reviewed_package(
         safe_extract(image_zip, image_root)
 
     accuracy_json = find_single_file(accuracy_root, "accuracy.json")
-    find_single_file(image_root, "image.json")
+    image_json_path = find_single_file(image_root, "image.json")
     exported_accuracy = prepare_accuracy_for_export(
         accuracy,
         report_time=report_time,
         save_problem_images=save_problem_images,
     )
+    if metadata:
+        inject_metadata(exported_accuracy, metadata)
     write_json(accuracy_json, exported_accuracy)
+    if metadata:
+        try:
+            image_json = load_json(image_json_path)
+            if isinstance(image_json, (dict, list)):
+                inject_metadata(image_json, metadata)
+                write_json(image_json_path, image_json)
+            else:
+                logging.warning(
+                    "image.json 不是对象/数组，跳过 metadata 注入: %s",
+                    image_json_path,
+                )
+        except Exception as exc:
+            logging.warning("image.json metadata 注入失败: %s (%s)", image_json_path, exc)
 
     image_tree = image_root / "image"
     validate_reviewed_package(exported_accuracy, image_tree)
@@ -3652,6 +3766,7 @@ class ReviewSession:
         self.image_json_path = find_single_file(self.image_root, "image.json")
         self.image_tree = self.image_root / "image"
         self.accuracy = load_json(self.accuracy_path)
+        self.metadata = self._load_metadata()
         data = self.accuracy.get("data", {})
         fallback_audit_time = _format_archive_time(data.get("taskRunTime")) or "-"
         self.archive_audit_time = load_archive_audit_time(
@@ -3695,6 +3810,35 @@ class ReviewSession:
 
 
     # === patch-inference-focus ===
+    def _load_metadata(self) -> dict[str, str]:
+        result: dict[str, str] = {}
+        image_json: dict[str, Any] = {}
+        try:
+            loaded = load_json(self.image_json_path)
+            if isinstance(loaded, dict):
+                image_json = loaded
+        except Exception:
+            image_json = {}
+        for field in ("projectSN", "stationSN", "stationName"):
+            value = find_metadata_value(self.accuracy, field)
+            if not value:
+                value = find_metadata_value(image_json, field)
+            result[field] = str(value or "").strip()
+        return result
+    def update_metadata(self, field: str, value: str) -> dict[str, Any]:
+        if field not in ("projectSN", "stationSN", "stationName"):
+            raise ValueError(f"不支持的元数据字段: {field!r}")
+        value = str(value or "").strip()
+        if not value:
+            logging.warning(
+                "元数据 %s 为空，拒绝覆盖（保留原值 %r）",
+                field,
+                self.metadata.get(field, ""),
+            )
+            raise ValueError(f"{field} 不能为空")
+        with self.lock:
+            self.metadata[field] = value
+        return self.state()
     def _project_root_for_inference(self) -> Path:
         current = self.config_path.resolve().parent
         while current != current.parent:
@@ -4726,6 +4870,7 @@ class ReviewSession:
             return {
                 "package": self.input_package.name,
                 "categories": categories,
+                "metadata": dict(self.metadata),
                 "allMarked": all_marked(self.accuracy),
                 "currentCategoryIndex": self.category_index,
                 "currentImageIndex": self.image_index,
@@ -4935,6 +5080,7 @@ class ReviewSession:
                 self.save_problem_images,
                 source_accuracy_root=self.accuracy_root,
                 source_image_root=self.image_root,
+                metadata=dict(self.metadata),
             )
             
             workbook_path = self._write_problem_images_workbook()
@@ -5289,6 +5435,15 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             payload = json.loads(body.decode("utf-8")) if body else {}
             session = self.server.workspace.session
+            if parsed.path == "/api/update-metadata":
+                if session is None:
+                    raise ValueError("尚未导入离线包")
+                result = session.update_metadata(
+                    str(payload.get("field") or ""),
+                    str(payload.get("value") or ""),
+                )
+                self.send_json(result)
+                return
             if parsed.path == "/api/mark":
                 if session is None:
                     raise ValueError("尚未导入离线包")
