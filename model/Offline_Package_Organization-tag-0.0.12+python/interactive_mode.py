@@ -86,6 +86,54 @@ def _load_authority_theme_palette(model_root: Path) -> dict:
     return palette if isinstance(palette, dict) else {}
 
 
+def load_authority_recheck_wrong_problem(model_root: Path) -> bool:
+    """从 model/authority.yaml 读取 Offline_Review.recheck_wrong_and_problem。"""
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return False
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return False
+    value = block.get("recheck_wrong_and_problem")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("y", "yes", "true", "1")
+    return False
+
+
+def load_authority_review_snapshot_enabled(model_root: Path) -> bool:
+    """从 model/authority.yaml 读取 Offline_Review.review_snapshot_enabled。默认 False（关闭）。"""
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return False
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return False
+    value = block.get("review_snapshot_enabled")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("y", "yes", "true", "1")
+    return False
+
+
 def _luminance(hex_color: str) -> float:
     s = str(hex_color or "").lstrip("#")
     if len(s) != 6:
@@ -3721,6 +3769,8 @@ class ReviewSessionOptions:
     solution_rules: list[tuple[str, str, str]]
     solution_options: list[str]
     responsible_rules: list[tuple[str, str]]
+    recheck_wrong_and_problem: bool = False
+    review_snapshot_enabled: bool = False
 
     def session_kwargs(self) -> dict[str, Any]:
         return {
@@ -3753,6 +3803,8 @@ class ReviewSessionOptions:
             "solution_rules": self.solution_rules,
             "solution_options": self.solution_options,
             "responsible_rules": self.responsible_rules,
+            "recheck_wrong_and_problem": self.recheck_wrong_and_problem,
+            "review_snapshot_enabled": self.review_snapshot_enabled,
         }
 
 
@@ -3797,10 +3849,14 @@ class ReviewSession:
         state_dir: Path | None = None,
         source_package: Path | None = None,
         show_algorithm_diff_in_report: bool = False,
+        recheck_wrong_and_problem: bool = False,
+        review_snapshot_enabled: bool = False,
     ) -> None:
         self.input_package = input_package
         self.source_package = Path(source_package) if source_package is not None else None
         self.show_algorithm_diff_in_report = bool(show_algorithm_diff_in_report)
+        self.recheck_wrong_and_problem = bool(recheck_wrong_and_problem)
+        self.review_snapshot_enabled = bool(review_snapshot_enabled)
         self.output_root = output_root
         self.config_path = config_path
         self.save_problem_images = save_problem_images
@@ -3863,7 +3919,8 @@ class ReviewSession:
         )
         self.session_key = session_package_key(fingerprint_source)
         self.state_path = self._build_state_path()
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        if self.review_snapshot_enabled:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.exported: Path | None = None
@@ -3871,7 +3928,10 @@ class ReviewSession:
         restored_state = self._restore_state()
         self._apply_review_sorting(preserve_position=restored_state)
         if self.annotation_db:
-            applied = self.annotation_db.apply_to_accuracy(self.accuracy)
+            skip_statuses = (2, 3) if self.recheck_wrong_and_problem else ()
+            applied = self.annotation_db.apply_to_accuracy(
+                self.accuracy, skip_statuses=skip_statuses
+            )
             if applied:
                 self._clamp_position()
                 logging.info("m/h 模式复用历史标注: %s 条", applied)
@@ -4266,6 +4326,8 @@ class ReviewSession:
         return {"categoryIndex": self.category_index, "imageIndex": self.image_index}
 
     def _persist_state(self) -> None:
+        if not self.review_snapshot_enabled:
+            return
         payload = {
             "inputPackage": str(self.input_package.resolve()),
             "updated_at": datetime.now().isoformat(timespec="seconds"),
@@ -4278,7 +4340,7 @@ class ReviewSession:
         write_json(self.state_path, payload)
 
     def _restore_state(self) -> bool:
-        if not self.state_path.is_file():
+        if not self.review_snapshot_enabled or not self.state_path.is_file():
             self.backup_names = {
                 path.name.lower()
                 for path in self.backup_dir.glob("*")
@@ -5776,8 +5838,14 @@ def run_interactive_mode(
     solution_options = load_solution_options(config_path)
     responsible_rules = load_responsible_rules(config_path)
     algo_type_labels = load_algo_type_labels(config_path)
+    recheck_wrong_and_problem = load_authority_recheck_wrong_problem(
+        Path(__file__).resolve().parent
+    )
+    review_snapshot_enabled = load_authority_review_snapshot_enabled(
+        Path(__file__).resolve().parent
+    )
     raise_process_priority()
-    if state_dir is not None:
+    if state_dir is not None and review_snapshot_enabled:
         try:
             state_dir = Path(state_dir)
             state_dir.mkdir(parents=True, exist_ok=True)
@@ -5821,6 +5889,8 @@ def run_interactive_mode(
         show_mark_all_correct=show_mark_all_correct,
         show_mark_same_recognition=show_mark_same_recognition,
         exit_after_export=True,
+        recheck_wrong_and_problem=recheck_wrong_and_problem,
+        review_snapshot_enabled=review_snapshot_enabled,
         web_hotkeys=web_hotkeys,
         newkeywords=newkeywords,
         default_wrong_keywords=default_wrong_keywords,

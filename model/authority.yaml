@@ -354,7 +354,7 @@ Document_display:
     class: upgrade
     notes: 该文件可供巡视系统配置为中广核配置PostSQL和MySQL数据库所属的站点升级所需前端
 
-  - file: sources/tools/20261026-algo_tool-x86.zip
+  - file: sources/tools/20261102-algo_tool_x86.tar.gz
     desc: 离线站点-机械狗-采集-tag-初始接触版本
     class: upgrade
     notes: 该文件可供巡视系统配置对应机器狗的离线包采集工具 
@@ -969,3 +969,12 @@ Log_Filter:
 Workload_Record:
   enabled: true
   retention_days: 21
+
+# === patch-offline-recheck-wrong-problem ===
+# H/M 模式审核：识别结果与数据库历史一致时，是否强制重新审核历史为「错」和「问题图片」的点位。
+# false（默认）：沿用历史标注，历史auditStatus为 2/3 的点位直接以已确认状态进入「已检查」区。
+# true：历史为 2/3 的点位即使识别结果一致，也保持「未标注」并显示给用户重新确认。
+#       历史为 1（对）的点位仍自动复用。
+Offline_Review:
+  recheck_wrong_and_problem: false
+  review_snapshot_enabled: false

@@ -65,7 +65,7 @@ skip_content_dirs:
   - tools                      # ← 新增
   - model/Weekly-Summary-Print-tag-0.0.1+python
   - model/Weekly-Report-Print-tag-0.0.8+python
-  # - model/Offline_Package_Organization-tag-0.0.12+python
+  - model/Offline_Package_Organization-tag-0.0.12+python
   - model/trueno3_src-master-0.0.10  
   
 # ---------- 精细控制（可选） ----------

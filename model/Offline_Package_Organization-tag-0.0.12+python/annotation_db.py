@@ -401,7 +401,11 @@ class AnnotationDatabase:
         ).fetchone()
         return row is not None
 
-    def apply_to_accuracy(self, accuracy: dict[str, Any]) -> int:
+    def apply_to_accuracy(
+        self,
+        accuracy: dict[str, Any],
+        skip_statuses: tuple[int, ...] = (),
+    ) -> int:
         """Apply exact pointCode + recognition matches and move them to the end."""
         station_sn = find_metadata_value(accuracy, "stationSN")
         if not station_sn:
@@ -427,6 +431,8 @@ class AnnotationDatabase:
                 if _audit_status(item.get("auditStatus")) == 0:
                     point_code = _text(item.get("pointCode"))
                     record = records.get(point_code)
+                    if record and record.audit_status in skip_statuses:
+                        record = None
                     if record and record.recognition != _text(item.get("recognition")):
                         record = None
 
