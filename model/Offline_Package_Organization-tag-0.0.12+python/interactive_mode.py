@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import copy
 from collections import Counter
@@ -329,7 +329,7 @@ HTML_PAGE = r"""<!doctype html>
     .stat-chip.done { border-left-color: var(--green); }
     .stat-chip.active { outline: 1px solid var(--blue); }
     .summary-chip {
-      min-width: 92px;
+      min-width: 110px;
       padding: 5px 10px;
       border-left: 3px solid var(--line);
       background: #151d25;
@@ -442,6 +442,68 @@ HTML_PAGE = r"""<!doctype html>
       color: var(--text);
       padding: 2px 5px;
       font-size: 12px;
+    }
+
+    .recognition-editor {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 6px;
+    }
+    .recognition-editor input {
+      flex: 1;
+      height: 22px;
+      font-size: 11px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 6px;
+    }
+    .recognition-editor button {
+      padding: 0 8px;
+      height: 22px;
+      font-size: 11px;
+    }
+    
+    .small-btn {
+      font-size: 11px;
+      padding: 2px 6px;
+      min-height: 24px;
+    }
+    .calibration-panel {
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      padding: 6px;
+      margin-bottom: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .calibration-header {
+      display: flex;
+      gap: 4px;
+    }
+    .calibration-point-list {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      max-height: 100px;
+      overflow-y: auto;
+      font-size: 10px;
+    }
+    .calibration-point-item {
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+      text-align: center;
+    }
+    .algo-result-text {
+      background: #141c24;
+      color: #f7e7a6;
+      padding: 4px;
+      font-size: 10px;
+      max-height: 120px;
+      overflow-y: auto;
+      white-space: pre-wrap;
     }
     .search-row {
       display: flex;
@@ -668,6 +730,10 @@ HTML_PAGE = r"""<!doctype html>
           <input id="stationSNInput" class="metadata-input" type="text" placeholder="stationSN" title="stationSN" data-field="stationSN" autocomplete="off">
           <input id="stationNameInput" class="metadata-input" type="text" placeholder="stationName" title="stationName" data-field="stationName" autocomplete="off">
         </div>
+        <div id="recognitionEditor" class="recognition-editor">
+            <input id="editRecognitionInput" class="metadata-input" type="text" placeholder="修改识别结果" autocomplete="off">
+            <button id="editRecognitionButton" type="button">确定</button>
+          </div>
         <div class="search-row">
           <input id="pointSearchInput" type="search" placeholder="搜索点位名称，回车跳转" autocomplete="off">
           <button id="pointSearchButton" type="button">搜索</button>
@@ -685,6 +751,17 @@ HTML_PAGE = r"""<!doctype html>
               <option value="3">问题图片</option>
             </select>
           </div>
+          <button id="calibrateButton" class="label small-btn" type="button" style="margin-left: auto;">标定</button>
+          <button id="inferButton" class="label small-btn" type="button">模型推理</button>
+        </div>
+        <div id="calibrationPanel" class="calibration-panel" hidden>
+          <div class="calibration-header">
+            <button id="startPointCalibrate" class="label small-btn" type="button" style="flex:1;">点标定</button>
+            <button id="clearCalibrate" class="label small-btn" type="button" style="flex:1;">清空</button>
+          </div>
+          <div id="calibrationPointList" class="calibration-point-list"></div>
+          <div style="font-size:11px; color:var(--muted); margin-top:4px;">算法结果</div>
+          <div id="algoResultText" class="algo-result-text">等待推理...</div>
         </div>
         <div class="status-actions">
           <button id="markAllCorrectButton" class="status-1" type="button" hidden>一键为对</button>
@@ -767,7 +844,9 @@ HTML_PAGE = r"""<!doctype html>
       autoClickStatus: 1,
       autoClickTimer: null,
       saving: false,
-      noticeTimer: null
+      noticeTimer: null,
+      calibrateMode: false,
+      calibrationPoints: []
     };
 
     const $ = (id) => document.getElementById(id);
@@ -949,6 +1028,7 @@ HTML_PAGE = r"""<!doctype html>
       applyMetadataInputs(state.metadata);
       app.defaultZoom = Number(state.defaultZoom || 1);
       app.recognitionRedKeywords = Array.isArray(state.recognitionRedKeywords) ? state.recognitionRedKeywords : [];
+      app.recognitionEditShowChars = Number(state.recognitionEditShowChars || 5);
       app.pointNameRedKeywords = Array.isArray(state.pointNameRedKeywords) ? state.pointNameRedKeywords : [];
       app.pointNameEndOpen = state.pointNameEndOpen === true;
       app.pointNameEndCharacters = Number(state.pointNameEndCharacters || 0);
@@ -1030,10 +1110,13 @@ HTML_PAGE = r"""<!doctype html>
         2: category.inaccuracy ?? category.images.filter(item => item.auditStatus === 2).length,
         3: category.blur ?? category.images.filter(item => item.auditStatus === 3).length
       };
+      const totalMarked = counts[1] + counts[2] + counts[3];
+      const accuracy = totalMarked > 0 ? ((counts[1] / totalMarked) * 100).toFixed(1) : "0.0";
+      
       $("statusSummary").innerHTML = `
-        <div class="summary-chip status-1"><strong>对</strong><span>${counts[1]}</span></div>
-        <div class="summary-chip status-2"><strong>错</strong><span>${counts[2]}</span></div>
-        <div class="summary-chip status-3"><strong>问题</strong><span>${counts[3]}</span></div>
+        <div class="summary-chip status-1" title="已确认: ${counts[1]}"><strong>整体准确率</strong><span>${accuracy}%</span></div>
+        <div class="summary-chip status-2"><strong>错误数量</strong><span>${counts[2]}</span></div>
+        <div class="summary-chip status-3"><strong>问题图片</strong><span>${counts[3]}</span></div>
       `;
     }
 
@@ -1084,6 +1167,19 @@ HTML_PAGE = r"""<!doctype html>
         refreshAutoClickUI();
         return;
       }
+      
+      const input = $("editRecognitionInput");
+      if (input) {
+        const fullText = String(item.recognition || "");
+        const chars = app.recognitionEditShowChars || 5;
+        if (fullText.length > chars * 2 + 3) {
+          input.value = fullText.slice(0, chars) + "..." + fullText.slice(-chars);
+        } else {
+          input.value = fullText;
+        }
+        input.dataset.full = fullText;
+      }
+
       $("pointName").innerHTML = renderPointName(item.pointName || "(未命名点位)");
       $("pointName").title = String(item.pointName || "");
       $("recognitionText").innerHTML = renderRecognition(item.recognition ?? "-");
@@ -1824,6 +1920,119 @@ HTML_PAGE = r"""<!doctype html>
         button.textContent = "替换图片";
       }
     });
+    
+    $("editRecognitionButton").addEventListener("click", async () => {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      const input = $("editRecognitionInput");
+      const newRecognition = input.value;
+      if (newRecognition === String(item.recognition || "")) {
+        showNotice("内容无变化");
+        return;
+      }
+      app.saving = true;
+      render();
+      try {
+        const response = await fetch("/api/update-recognition", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            index: app.imageIndex,
+            recognition: newRecognition
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "修改失败");
+        app.saving = false;
+        applyState(result);
+        showNotice("识别结果已更新");
+      } catch (error) {
+        app.saving = false;
+        render();
+        throw error;
+      }
+    });
+
+    $("inferButton").addEventListener("click", async () => {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      const btn = $("inferButton");
+      btn.disabled = true;
+      btn.textContent = "推理中...";
+      try {
+        const helpers = app.calibrationPoints.length > 0 ? { points: app.calibrationPoints } : null;
+        const response = await fetch("/api/infer-image", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            imageName: item.imageName,
+            helpers: helpers
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "推理失败");
+        
+        // 直接刷新前端图片显示（因为后端已经覆盖了原图）
+        const image = $("mainImage");
+        if (image) {
+            const base = image.src.split("?")[0];
+            image.src = `${base}?t=${Date.now()}`;
+        }
+        if (result.result) {
+            $("algoResultText").textContent = JSON.stringify(result.result, null, 2);
+        } else {
+            $("algoResultText").textContent = "推理成功，无详细数据。";
+        }
+        showNotice("推理完成，已自动替换当前点位原图");
+      } catch (error) {
+        showNotice(error.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "模型推理";
+      }
+    });
+
+    $("calibrateButton").addEventListener("click", () => {
+        const panel = $("calibrationPanel");
+        panel.hidden = !panel.hidden;
+    });
+
+    $("startPointCalibrate").addEventListener("click", () => {
+        app.calibrateMode = !app.calibrateMode;
+        $("startPointCalibrate").classList.toggle("active", app.calibrateMode);
+        $("mainImage").style.cursor = app.calibrateMode ? "crosshair" : "default";
+        if (app.calibrateMode) showNotice("点击图片进行标定点，再次点击按钮结束标定");
+    });
+
+    $("clearCalibrate").addEventListener("click", () => {
+        app.calibrationPoints = [];
+        renderCalibrationPoints();
+    });
+
+    $("mainImage").addEventListener("click", e => {
+        if (!app.calibrateMode) return;
+        const img = e.target;
+        const rect = img.getBoundingClientRect();
+        const scaleX = img.naturalWidth / rect.width;
+        const scaleY = img.naturalHeight / rect.height;
+        const x = Math.round((e.clientX - rect.left) * scaleX);
+        const y = Math.round((e.clientY - rect.top) * scaleY);
+        app.calibrationPoints.push({x, y});
+        renderCalibrationPoints();
+    });
+
+    function renderCalibrationPoints() {
+        const list = $("calibrationPointList");
+        if (!list) return;
+        list.innerHTML = app.calibrationPoints.map((p, i) => 
+            `<div class="calibration-point-item">${i+1}: (${p.x}, ${p.y})</div>`
+        ).join("");
+    }
+
     $("mainImage").addEventListener("error", () => {
       $("mainImage").hidden = true;
       $("emptyImage").hidden = false;
@@ -3771,6 +3980,10 @@ class ReviewSessionOptions:
     responsible_rules: list[tuple[str, str]]
     recheck_wrong_and_problem: bool = False
     review_snapshot_enabled: bool = False
+    recognition_edit_show_chars: int = 5
+    direct_problem_images: list[str] | None = None
+    direct_errors: list[str] | None = None
+    trueno_inference_mode: str = "local"
 
     def session_kwargs(self) -> dict[str, Any]:
         return {
@@ -3805,6 +4018,10 @@ class ReviewSessionOptions:
             "responsible_rules": self.responsible_rules,
             "recheck_wrong_and_problem": self.recheck_wrong_and_problem,
             "review_snapshot_enabled": self.review_snapshot_enabled,
+            "recognition_edit_show_chars": self.recognition_edit_show_chars,
+            "direct_problem_images": self.direct_problem_images,
+            "direct_errors": self.direct_errors,
+            "trueno_inference_mode": self.trueno_inference_mode,
         }
 
 
@@ -3851,12 +4068,20 @@ class ReviewSession:
         show_algorithm_diff_in_report: bool = False,
         recheck_wrong_and_problem: bool = False,
         review_snapshot_enabled: bool = False,
+        recognition_edit_show_chars: int = 5,
+        direct_problem_images: list[str] | None = None,
+        direct_errors: list[str] | None = None,
+        trueno_inference_mode: str = "local",
     ) -> None:
         self.input_package = input_package
         self.source_package = Path(source_package) if source_package is not None else None
         self.show_algorithm_diff_in_report = bool(show_algorithm_diff_in_report)
         self.recheck_wrong_and_problem = bool(recheck_wrong_and_problem)
         self.review_snapshot_enabled = bool(review_snapshot_enabled)
+        self.recognition_edit_show_chars = recognition_edit_show_chars
+        self.direct_problem_images = direct_problem_images or []
+        self.direct_errors = direct_errors or []
+        self.trueno_inference_mode = trueno_inference_mode
         self.output_root = output_root
         self.config_path = config_path
         self.save_problem_images = save_problem_images
@@ -3927,6 +4152,7 @@ class ReviewSession:
         self.exported_checklist: Path | None = None
         restored_state = self._restore_state()
         self._apply_review_sorting(preserve_position=restored_state)
+        self._apply_direct_execution()
         if self.annotation_db:
             skip_statuses = (2, 3) if self.recheck_wrong_and_problem else ()
             applied = self.annotation_db.apply_to_accuracy(
@@ -4260,6 +4486,25 @@ class ReviewSession:
 
             self._persist_state()
             return self.state()
+
+
+    def _apply_direct_execution(self) -> None:
+        """在应用历史标注之前，强制将命中后门规则的 recognition 设为已确认状态。"""
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            if not isinstance(stat, dict):
+                continue
+            for item in stat.get("imagesData", []):
+                if not isinstance(item, dict):
+                    continue
+                recognition = str(item.get("recognition") or "")
+                if not recognition:
+                    continue
+                
+                # 优先级：问题图片 > 错误
+                if any(kw in recognition for kw in self.direct_problem_images):
+                    item["auditStatus"] = 3
+                elif any(kw in recognition for kw in self.direct_errors):
+                    item["auditStatus"] = 2
 
     def _apply_review_sorting(self, preserve_position: bool = False) -> None:
         anchor: tuple[str, str] | None = None
@@ -5017,6 +5262,7 @@ class ReviewSession:
                 "currentCategoryIndex": self.category_index,
                 "currentImageIndex": self.image_index,
                 "recognitionRedKeywords": self.recognition_red_keywords,
+            "recognitionEditShowChars": self.recognition_edit_show_chars,
                 "pointNameRedKeywords": self.point_name_red_keywords,
                 "pointNameEndOpen": self.point_name_end_open,
                 "pointNameEndCharacters": self.point_name_end_characters,
@@ -5207,6 +5453,83 @@ class ReviewSession:
             result["matchedCategoryIndex"] = stat_index
             result["matchedImageIndex"] = image_index
             return result
+
+
+    def update_recognition(self, algo_type: str, index: int, new_recognition: str) -> dict[str, Any]:
+        with self.lock:
+            categories = self.accuracy.get("data", {}).get("statistic")
+            if not isinstance(categories, list):
+                raise ValueError("accuracy.json 缺少 data.statistic 数组")
+            for stat in categories:
+                if not isinstance(stat, dict) or str(stat.get("algoType") or "") != algo_type:
+                    continue
+                images = stat.get("imagesData")
+                if not isinstance(images, list) or index < 0 or index >= len(images):
+                    raise IndexError(f"点位索引无效: {algo_type}/{index}")
+                images[index]["recognition"] = new_recognition
+                break
+            self._persist_state()
+            return self.state()
+
+    def infer_image(self, algo_type: str, image_name: str, helpers: Any = None) -> dict[str, Any]:
+        with self.lock:
+            src = self.image_tree / algo_type / image_name
+            if not src.is_file():
+                raise ValueError("原图片不存在")
+            
+            trueno_dir = self.config_path.parent.parent / "trueno3_src-master-0.0.10"
+            if not trueno_dir.is_dir():
+                trueno_dir = Path(__file__).resolve().parent.parent.parent / "model" / "trueno3_src-master-0.0.10"
+            bridge_script = trueno_dir / "portal_bridge.py"
+            if not bridge_script.is_file():
+                raise ValueError("未找到 trueno3 的 portal_bridge.py")
+
+            import subprocess, sys
+            
+            temp_dir = self.temp_root / "infer_output" / algo_type
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            temp_img = temp_dir / image_name
+            temp_res = temp_dir / f"{Path(image_name).stem}_result.json"
+            
+            cmd = [
+                sys.executable, str(bridge_script),
+                "--image", str(src),
+                "--ability", algo_type,
+                "--mode", "auto",
+                "--inference-mode", self.trueno_inference_mode,
+                "--output", str(temp_img),
+                "--result", str(temp_res)
+            ]
+            if helpers:
+                cmd.extend(["--helpers", json.dumps(helpers)])
+            
+            try:
+                subprocess.run(cmd, cwd=str(trueno_dir), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError as e:
+                err_msg = e.stderr.decode('utf-8', errors='replace') if e.stderr else str(e)
+                raise ValueError(f"模型推理失败: {err_msg}")
+            
+            if temp_img.is_file():
+                payload = temp_img.read_bytes()
+                # 复用 replace_image 逻辑，会自动备份旧图、覆盖目标图片并持久化状态
+                self.replace_image(algo_type, image_name, payload)
+                
+                res_data = {}
+                if temp_res.is_file():
+                    try:
+                        res_data = load_json(temp_res)
+                        temp_res.unlink()
+                    except Exception:
+                        pass
+                
+                try:
+                    temp_img.unlink()
+                except OSError:
+                    pass
+                
+                return {"ok": True, "result": res_data}
+            else:
+                raise ValueError("推理引擎未生成输出图片")
 
     def export(self) -> ExportedFiles:
         with self.lock:
@@ -5473,6 +5796,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
+        if parsed.path.startswith("/infer_output/"):
+                self.serve_infer_output(parsed.path)
+                return
         if parsed.path.startswith("/infer_image/"):
             self.serve_infer_image(parsed.path)
             return
@@ -5619,6 +5945,26 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                     raise ValueError("尚未导入离线包")
                 result = session.mark_category_correct(
                     str(payload.get("algoType") or ""),
+                )
+                self.send_json(result)
+                return
+            if parsed.path == "/api/update-recognition":
+                if session is None:
+                    raise ValueError("尚未导入离线包")
+                result = session.update_recognition(
+                    str(payload.get("algoType") or ""),
+                    int(payload.get("index")),
+                    str(payload.get("recognition") or ""),
+                )
+                self.send_json(result)
+                return
+            if parsed.path == "/api/infer-image":
+                if session is None:
+                    raise ValueError("尚未导入离线包")
+                result = session.infer_image(
+                    str(payload.get("algoType") or ""),
+                    str(payload.get("imageName") or ""),
+                    helpers=payload.get("helpers")
                 )
                 self.send_json(result)
                 return
@@ -5834,6 +6180,13 @@ def run_interactive_mode(
     show_algorithm_diff_in_report = load_yaml_bool(
         config_path, SHOW_ALGORITHM_DIFF_IN_REPORT_KEY, False
     )
+    try:
+        recognition_edit_show_chars = int(load_yaml_scalar(config_path, 'recognition_edit_show_chars', '5'))
+    except ValueError:
+        recognition_edit_show_chars = 5
+    direct_problem_images = load_yaml_list(config_path, 'direct_execution_of_the_problem_image')
+    direct_errors = load_yaml_list(config_path, 'direct_execution_of_the_error')
+    trueno_inference_mode = load_yaml_scalar(config_path, 'trueno_inference_mode', 'local')
     solution_rules = load_solution_rules(config_path)
     solution_options = load_solution_options(config_path)
     responsible_rules = load_responsible_rules(config_path)
@@ -5878,6 +6231,10 @@ def run_interactive_mode(
         source_package=source_package,
         save_problem_images=save_problem_images,
         show_algorithm_diff_in_report=show_algorithm_diff_in_report,
+        recognition_edit_show_chars=recognition_edit_show_chars,
+        direct_problem_images=direct_problem_images,
+        direct_errors=direct_errors,
+        trueno_inference_mode=trueno_inference_mode,
         recognition_red_keywords=recognition_red_keywords,
         point_name_red_keywords=point_name_red_keywords,
         point_name_end_open=point_name_end_open,

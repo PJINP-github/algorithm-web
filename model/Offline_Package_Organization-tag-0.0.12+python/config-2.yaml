@@ -102,6 +102,9 @@ empty_recognition_last: y
 # 排序规则：是否在同一个 algoType 内，把相同 recognition 的图片聚到一起。
 cluster_by_recognition: y
 
+# Web 修改识别结果时，输入框默认只显示前后几个字符
+recognition_edit_show_chars: 5
+
 # Web 默认图片缩放比例。1 表示完整适配显示；大于 1 会默认放大。
 default_zoom: 1
 
@@ -469,3 +472,11 @@ inference:
   # 聚焦比例：框(含框上方 recognition 文字)最高占视口的比例，0.75 = 75%
   # 宽、高任一都不会超过这个比例
   focus_ratio: 0.58
+# === patch-offline-direct-execution ===
+# 强制直接判定为对应结果的白名单。当启用 recheck_wrong_and_problem 时，
+# 只要当前 recognition 命中以下关键字，无论历史库是否有记录，直接判定并已确认。
+direct_execution_of_the_problem_image:
+  - 算法调用超时
+  - 算法异常
+direct_execution_of_the_error:
+  - 未识别

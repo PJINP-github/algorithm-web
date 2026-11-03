@@ -978,3 +978,5 @@ Workload_Record:
 Offline_Review:
   recheck_wrong_and_problem: false
   review_snapshot_enabled: false
+  # 模型推理默认链路：local（本地） 或 src（原脚本）
+  trueno_inference_mode: local
