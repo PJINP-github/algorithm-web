@@ -2893,6 +2893,58 @@ fn execute_offline(
             append_job_log(state, job_id, &format!("工作量记录刷新失败：{error}"));
         }
     }
+    if code == 0 {
+        let user_dir = storage_output_root(state)
+            .join(safe_segment("offline"))
+            .join(user_key(user));
+        if user_dir.is_dir() {
+            let mut files = Vec::new();
+            collect_recent_files_recursive(
+                &state.project_root,
+                &user_dir,
+                8,
+                UNIX_EPOCH,
+                &mut files,
+            );
+            files.retain(|f| !f.path.ends_with("_offline_files.json"));
+            files.retain(|f| f.kind == "file");
+            files.retain(|f| visible_in_file_list(state.authority.as_ref(), "offline", &f.path));
+            apply_file_display_rules(state, "offline", &mut files);
+            
+            for file in &mut files {
+                let abs_path = state.project_root.join(&file.path);
+                let mut current_dir = abs_path.parent();
+                while let Some(dir) = current_dir {
+                    let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
+                    if dir_name.starts_with("job-") {
+                        if let Ok(meta) = fs::metadata(dir) {
+                            file.modified = meta.modified().ok().and_then(format_time);
+                        }
+                        break;
+                    }
+                    if dir == user_dir { break; }
+                    current_dir = dir.parent();
+                }
+            }
+            
+            files.sort_by(|left, right| {
+                modified_sort_key(right)
+                    .cmp(&modified_sort_key(left))
+                    .then_with(|| left.path.cmp(&right.path))
+            });
+            
+            if let Some(pos) = files.iter().position(|f| f.name == "算法点位数量记录文件.xlsx") {
+                let record_file = files.remove(pos);
+                files.insert(0, record_file);
+            }
+
+            let record_file = user_dir.join("_offline_files.json");
+            let _ = fs::write(
+                record_file,
+                serde_json::to_string_pretty(&files).unwrap_or_default(),
+            );
+        }
+    }
     Ok(code)
 }
 // === patch-workload-record ===
@@ -5018,6 +5070,37 @@ fn visible_generated_files(
     model: &str,
     root: &Path,
 ) -> Vec<FileInfo> {
+    if model == "offline" {
+        let user_dir = storage_output_root(state)
+            .join(safe_segment(model))
+            .join(user_key(user));
+        let record_file = user_dir.join("_offline_files.json");
+        if let Ok(content) = fs::read_to_string(&record_file) {
+            if let Ok(records) = serde_json::from_str::<Vec<FileInfo>>(&content) {
+                let mut files = Vec::new();
+                for file in records {
+                    let path = state.project_root.join(&file.path);
+                    if path.exists() {
+                        if let Ok(meta) = fs::metadata(&path) {
+                            let mut f = file.clone();
+                            f.size = meta.len();
+                            files.push(f);
+                        }
+                    }
+                }
+                files.sort_by(|left, right| {
+                    modified_sort_key(right)
+                        .cmp(&modified_sort_key(left))
+                        .then_with(|| left.path.cmp(&right.path))
+                });
+                if let Some(pos) = files.iter().position(|f| f.name == "算法点位数量记录文件.xlsx") {
+                    let rec = files.remove(pos);
+                    files.insert(0, rec);
+                }
+                return files;
+            }
+        }
+    }
     let jobs = state
         .jobs
         .lock()

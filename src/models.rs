@@ -75,7 +75,7 @@ pub struct JobInfo {
     pub started_at: u64,
 }
 
-#[derive(serde::Serialize, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct FileInfo {
     pub path: String,
     pub name: String,

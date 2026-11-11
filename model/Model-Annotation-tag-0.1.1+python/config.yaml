@@ -7,6 +7,7 @@ model:
       - 测试
       - 勿使用
       - 标注方案对比
+      - 限本站使用
     case_sensitive: false
     max_rows_to_check: 10
   category_match:

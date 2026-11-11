@@ -6,6 +6,7 @@ const state = {
     activeModel: "log",
     files: [],
     filePage: 0,
+    fileSearchQuery: "",
     logLines: [],
     logPage: 0,
     currentJob: null,
@@ -303,6 +304,11 @@ function renderPanel() {
         <div class="file-box">
             <div class="section-head">
                 <h3>处理文件</h3>
+                <div class="file-pagination-controls" id="file-pagination-controls" style="display:none; align-items:center; gap:8px; margin-left:auto;">
+                    <input type="text" id="file-search-input" placeholder="搜索" style="width: 4.5em; padding: 4px 6px; font-size: 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); outline: none;">
+                    <button type="button" id="file-prev-btn" class="download-button">上一页</button>
+                    <button type="button" id="file-next-btn" class="download-button">下一页</button>
+                </div>
             </div>
             <div class="file-list" id="file-list"></div>
             <a class="review-link primary" id="review-link" target="_blank" rel="noreferrer">打开标注界面</a>
@@ -310,6 +316,7 @@ function renderPanel() {
     `;
     renderTools();
     renderActions();
+    bindFileControls();
 }
 
 function renderAuthPanel(model) {
@@ -399,6 +406,11 @@ function renderGenericPanel(model) {
         <div class="file-box">
             <div class="section-head">
                 <h3>处理文件</h3>
+                <div class="file-pagination-controls" id="file-pagination-controls" style="display:none; align-items:center; gap:8px; margin-left:auto;">
+                    <input type="text" id="file-search-input" placeholder="搜索" style="width: 4.5em; padding: 4px 6px; font-size: 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); outline: none;">
+                    <button type="button" id="file-prev-btn" class="download-button">上一页</button>
+                    <button type="button" id="file-next-btn" class="download-button">下一页</button>
+                </div>
             </div>
             <div class="file-list" id="file-list"></div>
             <a class="review-link primary" id="review-link" target="_blank" rel="noreferrer">打开输出目录</a>
@@ -408,6 +420,7 @@ function renderGenericPanel(model) {
     renderGenericParameters(model);
     renderActions();
     fitGenericRows();
+    bindFileControls();
 }
 
 function renderGenericImports(model) {
@@ -2501,11 +2514,40 @@ function renderFiles() {
     const list = $("#file-list");
     if (!list) return;
     list.innerHTML = "";
-    // 文件夹只能由服务主机本机打开；局域网用户不展示。
-    const visibleFiles = state.files.filter(file =>
+    
+    const controls = $("#file-pagination-controls");
+    if (controls) {
+        controls.style.display = state.activeModel === "offline" ? "flex" : "none";
+    }
+    
+    let visibleFiles = state.files.filter(file =>
         !(file.kind === "directory" && !state.isLocalAccess)
     );
-    const files = visibleFiles.slice(0, FILE_LIST_LIMIT);
+
+    let files = [];
+    if (state.activeModel === "offline") {
+        if (state.fileSearchQuery) {
+            const query = state.fileSearchQuery.toLowerCase();
+            visibleFiles = visibleFiles.filter(file => {
+                const name = (file.display_name || file.name || file.path).toLowerCase();
+                return name.includes(query);
+            });
+        }
+        const total = visibleFiles.length;
+        const totalPages = Math.max(1, Math.ceil(total / FILE_LIST_LIMIT));
+        state.filePage = Math.min(Math.max(state.filePage, 0), totalPages - 1);
+        
+        const start = state.filePage * FILE_LIST_LIMIT;
+        files = visibleFiles.slice(start, start + FILE_LIST_LIMIT);
+        
+        const prevBtn = $("#file-prev-btn");
+        const nextBtn = $("#file-next-btn");
+        if (prevBtn) prevBtn.disabled = state.filePage <= 0;
+        if (nextBtn) nextBtn.disabled = state.filePage >= totalPages - 1;
+    } else {
+        files = visibleFiles.slice(0, FILE_LIST_LIMIT);
+    }
+
     if (!files.length) {
         return;
     }
@@ -2540,6 +2582,49 @@ function renderFiles() {
         }
         list.appendChild(row);
     }
+}
+
+function bindFileControls() {
+    const searchInput = $("#file-search-input");
+    if (searchInput) {
+        searchInput.removeEventListener("blur", handleFileSearchBlur);
+        searchInput.addEventListener("blur", handleFileSearchBlur);
+        searchInput.removeEventListener("keydown", handleFileSearchKeydown);
+        searchInput.addEventListener("keydown", handleFileSearchKeydown);
+    }
+    const prevBtn = $("#file-prev-btn");
+    if (prevBtn) {
+        prevBtn.removeEventListener("click", handleFilePrevClick);
+        prevBtn.addEventListener("click", handleFilePrevClick);
+    }
+    const nextBtn = $("#file-next-btn");
+    if (nextBtn) {
+        nextBtn.removeEventListener("click", handleFileNextClick);
+        nextBtn.addEventListener("click", handleFileNextClick);
+    }
+}
+function handleFileSearchBlur(e) {
+    state.fileSearchQuery = e.target.value.trim();
+    state.filePage = 0;
+    renderFiles();
+}
+function handleFileSearchKeydown(e) {
+    if (e.key === "Enter") {
+        state.fileSearchQuery = e.target.value.trim();
+        state.filePage = 0;
+        renderFiles();
+        e.target.blur();
+    }
+}
+function handleFilePrevClick() {
+    if (state.filePage > 0) {
+        state.filePage--;
+        renderFiles();
+    }
+}
+function handleFileNextClick() {
+    state.filePage++;
+    renderFiles();
 }
 
 function renderLog() {

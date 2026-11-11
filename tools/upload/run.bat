@@ -6,7 +6,7 @@ set "STATE=dry"
 :menu
 cls
 echo ==============================================
-echo   patch-all.py updater
+echo   patch.py updater
 echo ==============================================
 echo.
 if /i "%STATE%"=="dry" goto show_dry
@@ -14,12 +14,12 @@ goto show_exec
 
 :show_dry
 echo   Current mode : DRY-RUN
-echo   Next ENTER   : python patch-all.py --dry-run
+echo   Next ENTER   : python patch.py --dry-run
 goto show_help
 
 :show_exec
 echo   Current mode : EXECUTE
-echo   Next ENTER   : python patch-all.py
+echo   Next ENTER   : python patch.py
 goto show_help
 
 :show_help
@@ -48,19 +48,19 @@ if /i "%STATE%"=="dry" goto run_dry
 goto run_exec
 
 :run_dry
-echo   Running: python patch-all.py --dry-run
+echo   Running: python patch.py --dry-run
 echo ==============================================
 echo.
-python patch-all.py --dry-run
+python patch.py --dry-run
 set "RC=%ERRORLEVEL%"
 set "STATE=exec"
 goto after_run
 
 :run_exec
-echo   Running: python patch-all.py
+echo   Running: python patch.py
 echo ==============================================
 echo.
-python patch-all.py
+python patch.py
 set "RC=%ERRORLEVEL%"
 set "STATE=dry"
 goto after_run
