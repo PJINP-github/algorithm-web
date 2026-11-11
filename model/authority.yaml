@@ -243,13 +243,13 @@ Feature_Tab_Visibility:
   Standard_Level_1_User_Privileges:
     Log_Review: false
     Model-Annotation: false
-    Offline_Package_Organization: true
-    Weekly-Report-Print: true
-    Trueno-Inference: true
+    Offline_Package_Organization: false
+    Weekly-Report-Print: false
+    Trueno-Inference: false
     image_filtering: false
-    weekly_summary: true
-    project_closing_ppt: true
-    model_descriptor_updater: true
+    weekly_summary: false
+    project_closing_ppt: false
+    model_descriptor_updater: false
 
   # 普通二级：默认显示全部业务功能标签页。
   Standard_Level_2_User_Privileges:

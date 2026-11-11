@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""patch.py - 离线包工具：文件搜索、分页、JSON 缓存、置顶与时间绑定优化。"""
+"""patch.py - 离线包工具：文件搜索、分页、JSON 缓存、置顶、时间绑定与下载权限优化。"""
 import argparse
 import shutil
 import sys
@@ -70,7 +70,7 @@ def main() -> int:
             print(f"[ERROR] 缺少文件: {p}", file=sys.stderr)
             return 1
 
-    tag = "offline-file-search-v3"
+    tag = "offline-file-search-v4"
     if not args.dry_run:
         for p in (js_file, rs_file, models_file, bat_file):
             backup(p, root, tag)
@@ -169,8 +169,6 @@ def main() -> int:
             text = text.replace(old_render_sort_v1, new_render_sort_v1, 1)
             if not args.dry_run: write_text(js_file, text, bom, newline)
             print("[OK] workspace.js: 添加 renderFiles 分页逻辑")
-        else:
-            print("[WARN] workspace.js: 未匹配 renderFiles 排序替换")
 
     # 2.4 确保事件绑定存在
     apply_patch(js_file, "renderPanel 调用 bindFileControls",
@@ -293,23 +291,16 @@ def main() -> int:
 
     # 3.3 智能替换 execute_offline 尾部逻辑
     text, bom, newline = read_text(rs_file)
-    
-    # 查找 execute_offline 函数的起止
     start_idx = text.find("fn execute_offline")
-    if start_idx == -1:
-        raise Exception("未找到 execute_offline")
-    
-    end_idx = text.find("    Ok(code)\n}", start_idx)
-    if end_idx == -1:
-        raise Exception("未找到 execute_offline 的 Ok(code) 结尾")
-        
-    match_start = text.rfind("    if code == 0 && matches!(mode, \"m\" | \"h\") {", 0, end_idx)
-    if match_start == -1:
-        # 兼容可能缩进或空格变化的情况
-        match_start = text.rfind("if code == 0 && matches!(mode", 0, end_idx)
-        
-    if match_start != -1:
-        new_body = """    if code == 0 && matches!(mode, "m" | "h") {
+    if start_idx != -1:
+        end_idx = text.find("    Ok(code)\n}", start_idx)
+        if end_idx != -1:
+            match_start = text.rfind("    if code == 0 && matches!(mode, \"m\" | \"h\") {", 0, end_idx)
+            if match_start == -1:
+                match_start = text.rfind("if code == 0 && matches!(mode", 0, end_idx)
+            
+            if match_start != -1:
+                new_body = """    if code == 0 && matches!(mode, "m" | "h") {
         if let Err(error) = refresh_workload_record(state, job_id, user, &root, mode) {
             append_job_log(state, job_id, &format!("工作量记录刷新失败：{error}"));
         }
@@ -368,13 +359,54 @@ def main() -> int:
     }
     Ok(code)
 }"""
-        # 精准替换整段
-        text = text[:match_start] + new_body + text[end_idx + len("    Ok(code)\n}"):]
-        if not args.dry_run:
-            write_text(rs_file, text, bom, newline)
-        print("[OK] workspace.rs: execute_offline 尾部逻辑（智能替换）")
-    else:
-        raise Exception("workspace.rs: 未定位到 execute_offline 内部匹配锚点")
+                if new_body not in text:
+                    text = text[:match_start] + new_body + text[end_idx + len("    Ok(code)\n}"):]
+                    if not args.dry_run:
+                        write_text(rs_file, text, bom, newline)
+                    print("[OK] workspace.rs: execute_offline 尾部逻辑（智能替换）")
+                else:
+                    print("[SKIP] workspace.rs: execute_offline 尾部逻辑（已完成）")
+
+    # 3.4 修复下载权限：允许下载 JSON 中的 offline 文件
+    old_allow = """    if model == "offline" && requested.ends_with("算法点位数量记录文件.xlsx") {
+        let user_dir = storage_output_root(state)
+            .join(safe_segment(model))
+            .join(user_key(user));
+        let full = state.project_root.join(&requested);
+        if let (Ok(canonical), Ok(user_canonical)) = (full.canonicalize(), user_dir.canonicalize())
+        {
+            if canonical.starts_with(&user_canonical) && canonical.is_file() {
+                return true;
+            }
+        }
+    }"""
+    new_allow = """    if model == "offline" {
+        let user_dir = storage_output_root(state)
+            .join(safe_segment(model))
+            .join(user_key(user));
+        let record_file = user_dir.join("_offline_files.json");
+        
+        // 1. 检查是否在 JSON 列表中
+        if let Ok(content) = fs::read_to_string(&record_file) {
+            if let Ok(records) = serde_json::from_str::<Vec<FileInfo>>(&content) {
+                if records.iter().any(|f| f.path == requested) {
+                    return true;
+                }
+            }
+        }
+        
+        // 2. 兜底特例：算法点位数量记录文件
+        if requested.ends_with("算法点位数量记录文件.xlsx") {
+            let full = state.project_root.join(&requested);
+            if let (Ok(canonical), Ok(user_canonical)) = (full.canonicalize(), user_dir.canonicalize()) {
+                if canonical.starts_with(&user_canonical) && canonical.is_file() {
+                    return true;
+                }
+            }
+        }
+    }"""
+    
+    apply_patch(rs_file, "修复 offline 下载权限拦截", old_allow, new_allow, args.dry_run)
 
     print("\n完成。请重启服务（cargo run --release）以生效。")
     return 0

@@ -5676,15 +5676,28 @@ fn user_generated_file_allowed(
         return true;
     }
     // === patch-workload-record-allow-v4 ===
-    if model == "offline" && requested.ends_with("算法点位数量记录文件.xlsx") {
+    if model == "offline" {
         let user_dir = storage_output_root(state)
             .join(safe_segment(model))
             .join(user_key(user));
-        let full = state.project_root.join(&requested);
-        if let (Ok(canonical), Ok(user_canonical)) = (full.canonicalize(), user_dir.canonicalize())
-        {
-            if canonical.starts_with(&user_canonical) && canonical.is_file() {
-                return true;
+        let record_file = user_dir.join("_offline_files.json");
+        
+        // 1. 检查是否在 JSON 列表中
+        if let Ok(content) = fs::read_to_string(&record_file) {
+            if let Ok(records) = serde_json::from_str::<Vec<FileInfo>>(&content) {
+                if records.iter().any(|f| f.path == requested) {
+                    return true;
+                }
+            }
+        }
+        
+        // 2. 兜底特例：算法点位数量记录文件
+        if requested.ends_with("算法点位数量记录文件.xlsx") {
+            let full = state.project_root.join(&requested);
+            if let (Ok(canonical), Ok(user_canonical)) = (full.canonicalize(), user_dir.canonicalize()) {
+                if canonical.starts_with(&user_canonical) && canonical.is_file() {
+                    return true;
+                }
             }
         }
     }
