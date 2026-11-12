@@ -2908,6 +2908,9 @@ fn execute_offline(
             );
             files.retain(|f| !f.path.ends_with("_offline_files.json"));
             files.retain(|f| f.kind == "file");
+            // 排除 .portal_tmp 目录
+            files.retain(|f| !f.path.contains("/.portal_tmp/") && !f.path.contains("\\.portal_tmp\\"));
+            // 严格应用 visible_in_file_list 过滤
             files.retain(|f| visible_in_file_list(state.authority.as_ref(), "offline", &f.path));
             apply_file_display_rules(state, "offline", &mut files);
             
@@ -5796,7 +5799,7 @@ fn visible_in_file_list(
     path: &str,
 ) -> bool {
     let normalized = path.replace('\\', "/");
-    if normalized.starts_with("sources/leaded/") || normalized.starts_with("sources/produced/") {
+    if model != "offline" && (normalized.starts_with("sources/leaded/") || normalized.starts_with("sources/produced/")) {
         return true;
     }
     if authority.generic_tab(model).is_some() {

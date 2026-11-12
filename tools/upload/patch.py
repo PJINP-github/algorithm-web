@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""patch.py - 离线包工具：文件搜索、分页、JSON 缓存、置顶、时间绑定与下载权限优化。"""
+"""patch.py - 离线包工具：文件搜索、分页、JSON 缓存、置顶、时间绑定、下载权限与严格过滤。"""
 import argparse
 import shutil
 import sys
@@ -70,7 +70,7 @@ def main() -> int:
             print(f"[ERROR] 缺少文件: {p}", file=sys.stderr)
             return 1
 
-    tag = "offline-file-search-v4"
+    tag = "offline-file-search-v5"
     if not args.dry_run:
         for p in (js_file, rs_file, models_file, bat_file):
             backup(p, root, tag)
@@ -289,7 +289,28 @@ def main() -> int:
         "",
         args.dry_run)
 
-    # 3.3 智能替换 execute_offline 尾部逻辑
+    # 3.3 修复 visible_in_file_list 的短路逻辑（使 offline 模型严格遵守白名单）
+    old_vis_list = """fn visible_in_file_list(
+    authority: &crate::authority::AuthorityConfig,
+    model: &str,
+    path: &str,
+) -> bool {
+    let normalized = path.replace('\\\\', "/");
+    if normalized.starts_with("sources/leaded/") || normalized.starts_with("sources/produced/") {
+        return true;
+    }"""
+    new_vis_list = """fn visible_in_file_list(
+    authority: &crate::authority::AuthorityConfig,
+    model: &str,
+    path: &str,
+) -> bool {
+    let normalized = path.replace('\\\\', "/");
+    if model != "offline" && (normalized.starts_with("sources/leaded/") || normalized.starts_with("sources/produced/")) {
+        return true;
+    }"""
+    apply_patch(rs_file, "修复 visible_in_file_list 对 offline 的短路放行", old_vis_list, new_vis_list, args.dry_run)
+
+    # 3.4 智能替换 execute_offline 尾部逻辑
     text, bom, newline = read_text(rs_file)
     start_idx = text.find("fn execute_offline")
     if start_idx != -1:
@@ -320,6 +341,9 @@ def main() -> int:
             );
             files.retain(|f| !f.path.ends_with("_offline_files.json"));
             files.retain(|f| f.kind == "file");
+            // 排除 .portal_tmp 目录
+            files.retain(|f| !f.path.contains("/.portal_tmp/") && !f.path.contains("\\\\.portal_tmp\\\\"));
+            // 严格应用 visible_in_file_list 过滤
             files.retain(|f| visible_in_file_list(state.authority.as_ref(), "offline", &f.path));
             apply_file_display_rules(state, "offline", &mut files);
             
@@ -363,11 +387,11 @@ def main() -> int:
                     text = text[:match_start] + new_body + text[end_idx + len("    Ok(code)\n}"):]
                     if not args.dry_run:
                         write_text(rs_file, text, bom, newline)
-                    print("[OK] workspace.rs: execute_offline 尾部逻辑（智能替换）")
+                    print("[OK] workspace.rs: execute_offline 尾部逻辑（智能替换，增加干净过滤）")
                 else:
                     print("[SKIP] workspace.rs: execute_offline 尾部逻辑（已完成）")
 
-    # 3.4 修复下载权限：允许下载 JSON 中的 offline 文件
+    # 3.5 修复下载权限：允许下载 JSON 中的 offline 文件
     old_allow = """    if model == "offline" && requested.ends_with("算法点位数量记录文件.xlsx") {
         let user_dir = storage_output_root(state)
             .join(safe_segment(model))
@@ -405,7 +429,6 @@ def main() -> int:
             }
         }
     }"""
-    
     apply_patch(rs_file, "修复 offline 下载权限拦截", old_allow, new_allow, args.dry_run)
 
     print("\n完成。请重启服务（cargo run --release）以生效。")
