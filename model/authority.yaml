@@ -980,3 +980,5 @@ Offline_Review:
   review_snapshot_enabled: false
   # 模型推理默认链路：local（本地） 或 src（原脚本）
   trueno_inference_mode: local
+  # 右侧参考与预览区默认宽度（像素），可拖拽调整（100~600）
+  ref_panel_width: 120

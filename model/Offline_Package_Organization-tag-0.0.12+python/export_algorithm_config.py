@@ -177,6 +177,9 @@ def extract_algo_types(accuracy):
     for stat in stats:
         if not isinstance(stat, dict):
             continue
+        images = stat.get('imagesData') or []
+        if not isinstance(images, list) or not images:
+            continue
         algo = str(stat.get('algoType') or '').strip()
         if algo and algo not in seen:
             result.append(algo)

@@ -4213,9 +4213,10 @@ class LocalInferenceEngine:
                 markerSize=18,
                 thickness=2,
             )
+            label = str(point.get("value", point["id"]))
             self._cv2.putText(
                 canvas,
-                str(point["id"]),
+                label,
                 (px + 8, max(18, py - 8)),
                 self._cv2.FONT_HERSHEY_SIMPLEX,
                 0.55,
@@ -4223,6 +4224,7 @@ class LocalInferenceEngine:
                 2,
                 self._cv2.LINE_AA,
             )
+        canvas = self._draw_calibration_overlay(canvas, calibration)
         return canvas
 
     def _draw_calibration_overlay(self, image: Any, calibration: Any) -> Any:

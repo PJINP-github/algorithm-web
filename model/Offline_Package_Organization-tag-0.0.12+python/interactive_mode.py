@@ -134,6 +134,28 @@ def load_authority_review_snapshot_enabled(model_root: Path) -> bool:
     return False
 
 
+def load_authority_ref_panel_width(model_root: Path) -> int:
+    """从 model/authority.yaml 读取 Offline_Review.ref_panel_width。默认 120。"""
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return 120
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return 120
+    if not isinstance(data, dict):
+        return 120
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return 120
+    try:
+        return max(80, int(block.get("ref_panel_width", 120)))
+    except (ValueError, TypeError):
+        return 120
+
+
 def _luminance(hex_color: str) -> float:
     s = str(hex_color or "").lstrip("#")
     if len(s) != 6:
@@ -342,7 +364,7 @@ HTML_PAGE = r"""<!doctype html>
     .summary-chip.status-3 { border-left-color: var(--amber); }
     .workspace {
       display: grid;
-      grid-template-columns: minmax(150px, 14%) minmax(0, 86%);
+      grid-template-columns: 200px minmax(0, 1fr) var(--ref-width, 120px);
       gap: 10px;
       min-height: 0;
     }
@@ -508,7 +530,7 @@ HTML_PAGE = r"""<!doctype html>
     .search-row {
       display: flex;
       gap: 6px;
-      margin-bottom: 8px;
+      margin-bottom: 16px;
     }
     .search-row input {
       flex: 1 1 auto;
@@ -644,6 +666,7 @@ HTML_PAGE = r"""<!doctype html>
     .image-toolbar button { min-width: 34px; padding: 5px 8px; }
     .image-viewport {
       display: flex;
+      position: relative;
       min-height: 0;
       align-items: center;
       justify-content: center;
@@ -709,6 +732,270 @@ HTML_PAGE = r"""<!doctype html>
       box-shadow: 0 8px 28px #0008;
     }
     .notice.error { border-color: var(--red); }
+    #calibrateButton { display: none !important; }
+    .ref-panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      min-width: 200px;
+      overflow: hidden;
+    }
+    .ref-resize {
+      position: absolute;
+      left: -3px;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      z-index: 5;
+    }
+    .ref-resize:hover { background: var(--blue); opacity: 0.35; }
+    .calibration-header {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 2px !important;
+      width: 100% !important;
+    }
+    .calibration-header button {
+      flex: 1 1 0 !important;
+      padding: 0 2px !important;
+      font-size: 10px !important;
+      min-height: 20px !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+    }
+    .calibration-actions { display: flex; gap: 6px; margin: 8px 0 6px; }
+    .calibration-actions button { flex: 1; }
+    .infer-row { display: flex; margin: 6px 0 8px; }
+    .infer-row button { flex: 1; }
+    .box-overlay {
+      position: absolute;
+      border: 2px solid #f7d774;
+      background: rgba(247, 215, 116, 0.08);
+      pointer-events: none;
+      z-index: 3;
+    }
+    .box-preview {
+      position: absolute;
+      border: 2px dashed #57d38c;
+      background: rgba(87, 211, 140, 0.1);
+      pointer-events: none;
+      z-index: 4;
+      display: none;
+    }
+    .point-overlay {
+      position: absolute;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 3px;
+      border-radius: 9px;
+      background: #7dd3fc;
+      color: #fff;
+      font-size: 10px;
+      line-height: 18px;
+      text-align: center;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 4;
+    }
+    .calibration-point-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+    }
+    .calibration-point-item input {
+      width: 44px;
+      height: 20px;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 3px;
+    }
+    .calibration-box-list {
+      display: grid;
+      gap: 3px;
+      max-height: 80px;
+      overflow-y: auto;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+    .ref-panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      min-width: 100px;
+      overflow: hidden;
+    }
+    .ref-resize {
+      position: absolute;
+      left: -3px;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      z-index: 5;
+    }
+    .ref-resize:hover { background: var(--blue); opacity: 0.35; }
+    .infer-row { display: flex; margin: 6px 0 8px; }
+    .infer-row button { flex: 1; }
+    .box-overlay {
+      position: absolute;
+      border: 2px solid #f7d774;
+      background: rgba(247, 215, 116, 0.08);
+      pointer-events: none;
+      z-index: 3;
+    }
+    .box-preview {
+      position: absolute;
+      border: 2px dashed #57d38c;
+      background: rgba(87, 211, 140, 0.1);
+      pointer-events: none;
+      z-index: 4;
+      display: none;
+    }
+    .point-overlay {
+      position: absolute;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 3px;
+      border-radius: 9px;
+      background: #7dd3fc;
+      color: #fff;
+      font-size: 10px;
+      line-height: 18px;
+      text-align: center;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 4;
+    }
+    .calibration-point-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+    }
+    .calibration-point-item input {
+      width: 44px;
+      height: 20px;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 3px;
+    }
+    .calibration-box-list {
+      display: grid;
+      gap: 3px;
+      max-height: 80px;
+      overflow-y: auto;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+    .calibration-header {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 2px !important;
+      width: 100% !important;
+    }
+    .calibration-header button {
+      flex: 1 1 0 !important;
+      padding: 0 2px !important;
+      font-size: 10px !important;
+      min-height: 20px !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+    }
+    .ref-panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      min-width: 100px;
+      overflow: hidden;
+    }
+    .ref-resize {
+      position: absolute;
+      left: -3px;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      z-index: 5;
+    }
+    .ref-resize:hover { background: var(--blue); opacity: 0.35; }
+    .infer-row { display: flex; margin: 6px 0 8px; }
+    .infer-row button { flex: 1; }
+    .box-overlay {
+      position: absolute;
+      border: 2px solid #f7d774;
+      background: rgba(247, 215, 116, 0.08);
+      pointer-events: none;
+      z-index: 3;
+    }
+    .box-preview {
+      position: absolute;
+      border: 2px dashed #57d38c;
+      background: rgba(87, 211, 140, 0.1);
+      pointer-events: none;
+      z-index: 4;
+      display: none;
+    }
+    .point-overlay {
+      position: absolute;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #7dd3fc;
+      border: 1px solid rgba(255,255,255,0.8);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 4;
+      box-shadow: 0 0 2px rgba(0,0,0,0.5);
+    }
+    .calibration-point-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+    }
+    .calibration-point-item input {
+      width: 44px;
+      height: 20px;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 3px;
+    }
+    .calibration-box-list {
+      display: grid;
+      gap: 3px;
+      max-height: 80px;
+      overflow-y: auto;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+    .calibration-header {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 2px !important;
+      width: 100% !important;
+    }
+    .calibration-header button {
+      flex: 1 1 0 !important;
+      padding: 0 2px !important;
+      font-size: 10px !important;
+      min-height: 20px !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+    }
     @media (max-width: 1100px) {
       body { min-width: 0; }
       .app { padding: 6px; gap: 6px; }
@@ -751,15 +1038,21 @@ HTML_PAGE = r"""<!doctype html>
               <option value="3">问题图片</option>
             </select>
           </div>
-          <button id="calibrateButton" class="label small-btn" type="button" style="margin-left: auto;">标定</button>
+        </div>
+        <div class="calibration-actions">
+          <button id="calibrateButton" class="label small-btn" type="button">标定</button>
+        </div>
+        <div class="infer-row">
           <button id="inferButton" class="label small-btn" type="button">模型推理</button>
         </div>
-        <div id="calibrationPanel" class="calibration-panel" hidden>
+        <div id="calibrationPanel" class="calibration-panel">
           <div class="calibration-header">
             <button id="startPointCalibrate" class="label small-btn" type="button" style="flex:1;">点标定</button>
+            <button id="boxCalibrateToggle" class="label small-btn" type="button" style="flex:1;">框标定</button>
             <button id="clearCalibrate" class="label small-btn" type="button" style="flex:1;">清空</button>
           </div>
           <div id="calibrationPointList" class="calibration-point-list"></div>
+          <div id="calibrationBoxList" class="calibration-box-list"></div>
           <div style="font-size:11px; color:var(--muted); margin-top:4px;">算法结果</div>
           <div id="algoResultText" class="algo-result-text">等待推理...</div>
         </div>
@@ -794,6 +1087,9 @@ HTML_PAGE = r"""<!doctype html>
           <div id="emptyImage" class="empty" hidden>图片不存在</div>
         </div>
       </section>
+      <aside class="ref-panel" id="refPanel">
+        <div class="ref-resize" id="refResize" title="拖拽调整宽度"></div>
+      </aside>
     </section>
     <footer class="bottombar">
       <select id="categorySelect" class="category-select" aria-label="类别"></select>
@@ -801,6 +1097,7 @@ HTML_PAGE = r"""<!doctype html>
       <span id="remainingCounter" class="counter">剩余 -</span>
       <button id="firstUnmarkedButton" title="跳到当前类别最左侧未标注图片" hidden>跳到未标注</button>
       <button id="wrongMarkedButton" title="跳到当前类别已标注为错的图片" hidden>跳到标注为错:0/0</button>
+      <button id="problemMarkedButton" title="跳到当前类别已标注为问题图片的点位" hidden>跳到问题图片:0/0</button>
       <button id="sameRecognitionUnmarkedButton" title="跳到当前识别结果类别最左侧图片" hidden>分析类别跳转</button>
       <button id="sameRecognitionMarkButton" title="批量标注当前识别结果类别中未确认的点位" hidden>批量标注</button>
       <select id="sameRecognitionMarkSelect" aria-label="批量标注结果" hidden>
@@ -846,7 +1143,12 @@ HTML_PAGE = r"""<!doctype html>
       saving: false,
       noticeTimer: null,
       calibrateMode: false,
-      calibrationPoints: []
+      boxCalibrateMode: false,
+      calibrationPoints: [],
+      calibrationBoxes: [],
+      calibrations: {},
+      currentCalibKey: "",
+      boxDrag: null
     };
 
     const $ = (id) => document.getElementById(id);
@@ -967,6 +1269,28 @@ HTML_PAGE = r"""<!doctype html>
       };
     }
 
+    function problemMarkedIndices(category) {
+      if (!category) return [];
+      return category.images
+        .map((item, index) => (statusValue(item.auditStatus) === 3 ? index : -1))
+        .filter(index => index >= 0);
+    }
+    function problemMarkedState(category, imageIndex) {
+      const indices = problemMarkedIndices(category);
+      const total = indices.length;
+      if (!total) return { total: 0, display: 0, targetIndex: -1 };
+      const currentPosition = indices.indexOf(imageIndex);
+      if (currentPosition >= 0) {
+        return {
+          total,
+          display: currentPosition + 1,
+          targetIndex: indices[(currentPosition + 1) % total],
+        };
+      }
+      const nextPosition = indices.findIndex(index => index > imageIndex);
+      const targetPosition = nextPosition >= 0 ? nextPosition : 0;
+      return { total, display: targetPosition + 1, targetIndex: indices[targetPosition] };
+    }
     function firstSameRecognitionIndex(category, item) {
       if (!category || !item) return -1;
       const recognition = String(item.recognition || "");
@@ -1024,6 +1348,7 @@ HTML_PAGE = r"""<!doctype html>
       }
     }
     function applyState(state) {
+      app.calibrations = app.calibrations || {};
       app.categories = state.categories || [];
       applyMetadataInputs(state.metadata);
       app.defaultZoom = Number(state.defaultZoom || 1);
@@ -1034,6 +1359,10 @@ HTML_PAGE = r"""<!doctype html>
       app.pointNameEndCharacters = Number(state.pointNameEndCharacters || 0);
       app.pointNameEndCharacterColor = String(state.pointNameEndCharacterColor || "");
       app.exitAfterExport = state.exitAfterExport === true;
+      const refPanelWidth = Number(state.refPanelWidth || 120);
+      if (refPanelWidth >= 80) {
+        document.documentElement.style.setProperty("--ref-width", refPanelWidth + "px");
+      }
       app.defaultWrongKeywords = Array.isArray(state.defaultWrongKeywords) ? state.defaultWrongKeywords : [];
       app.defaultProblemKeywords = Array.isArray(state.defaultProblemKeywords) ? state.defaultProblemKeywords : [];
       app.showAutoClick = state.showAutoClick === true;
@@ -1146,6 +1475,7 @@ HTML_PAGE = r"""<!doctype html>
         $("remainingCounter").textContent = "剩余 0";
         $("firstUnmarkedButton").hidden = true;
         $("wrongMarkedButton").hidden = true;
+        $("problemMarkedButton").hidden = true;
         $("sameRecognitionUnmarkedButton").hidden = true;
         $("sameRecognitionMarkButton").hidden = true;
         $("sameRecognitionMarkSelect").hidden = true;
@@ -1195,6 +1525,10 @@ HTML_PAGE = r"""<!doctype html>
       $("wrongMarkedButton").hidden = wrongMarked.total === 0;
       $("wrongMarkedButton").disabled = app.saving || wrongMarked.total === 0;
       $("wrongMarkedButton").textContent = `跳到标注为错:${wrongMarked.display}/${wrongMarked.total}`;
+      const problemMarked = problemMarkedState(category, app.imageIndex);
+      $("problemMarkedButton").hidden = problemMarked.total === 0;
+      $("problemMarkedButton").disabled = app.saving || problemMarked.total === 0;
+      $("problemMarkedButton").textContent = `跳到问题图片:${problemMarked.display}/${problemMarked.total}`;
       $("sameRecognitionUnmarkedButton").hidden = sameRecognitionIndex < 0;
       $("sameRecognitionUnmarkedButton").disabled = app.saving || sameRecognitionIndex < 0;
       $("sameRecognitionMarkButton").hidden = !app.showMarkSameRecognition || remaining === 0;
@@ -1226,6 +1560,31 @@ HTML_PAGE = r"""<!doctype html>
       image.hidden = false;
       $("emptyImage").hidden = true;
       const vk = viewKey(category, item);
+      app.calibrations = app.calibrations || {};
+      if (app.currentCalibKey !== vk) {
+          app.currentCalibKey = vk;
+          if (!app.calibrations[vk]) {
+              app.calibrations[vk] = { points: [], boxes: [] };
+          }
+          app.calibrationPoints = app.calibrations[vk].points;
+          app.calibrationBoxes = app.calibrations[vk].boxes;
+          renderCalibrationPoints();
+          renderCalibrationBoxes();
+          renderPointOverlays();
+          renderBoxOverlays();
+      }
+      if (app.currentCalibKey !== vk) {
+          app.currentCalibKey = vk;
+          if (!app.calibrations[vk]) {
+              app.calibrations[vk] = { points: [], boxes: [] };
+          }
+          app.calibrationPoints = app.calibrations[vk].points;
+          app.calibrationBoxes = app.calibrations[vk].boxes;
+          renderCalibrationPoints();
+          renderCalibrationBoxes();
+          renderPointOverlays();
+          renderBoxOverlays();
+      }
       if (app.viewStates[vk]) {
         applyViewState(app.viewStates[vk]);
       } else {
@@ -1605,6 +1964,12 @@ HTML_PAGE = r"""<!doctype html>
         goTo(app.categoryIndex, state.targetIndex).catch(error => showNotice(error.message, true));
       }
     });
+    $("problemMarkedButton").addEventListener("click", () => {
+      const state = problemMarkedState(currentCategory(), app.imageIndex);
+      if (state.targetIndex >= 0) {
+        goTo(app.categoryIndex, state.targetIndex).catch(error => showNotice(error.message, true));
+      }
+    });
     $("sameRecognitionUnmarkedButton").addEventListener("click", () => {
       const index = firstSameRecognitionIndex(currentCategory(), currentItem());
       if (index >= 0) goTo(app.categoryIndex, index).catch(error => showNotice(error.message, true));
@@ -1811,7 +2176,7 @@ HTML_PAGE = r"""<!doctype html>
       let dragState = null;
       viewport.style.cursor = "grab";
       viewport.addEventListener("mousedown", event => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || app.calibrateMode || app.boxCalibrateMode) return;
         const key = currentViewKey();
         if (!key) return;
         const state = app.viewStates[key] || computeFocusState(currentItem());
@@ -1963,31 +2328,40 @@ HTML_PAGE = r"""<!doctype html>
       btn.disabled = true;
       btn.textContent = "推理中...";
       try {
-        const helpers = app.calibrationPoints.length > 0 ? { points: app.calibrationPoints } : null;
+        const points = app.calibrationPoints.map(p => ({ ...p }));
+        const helpers = points.length > 0 ? { points } : null;
+        const calibration = app.calibrationBoxes.map(b => [b.x1, b.y1, b.x2, b.y2]);
         const response = await fetch("/api/infer-image", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({
             algoType: category.algoType,
             imageName: item.imageName,
-            helpers: helpers
+            helpers: helpers,
+            calibration: calibration.length > 0 ? calibration : null
           })
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "推理失败");
         
-        // 直接刷新前端图片显示（因为后端已经覆盖了原图）
+        const r = result.result || {};
+        const desc = String(r.desc || "");
+        const cats = (r.categories || []).map(c => c.display_name || c.class_name || "").filter(Boolean);
+        let infoText = desc || (cats.length ? cats.join(" / ") : "推理完成，无识别结果");
+        if (app.calibrationPoints.length > 0 || app.calibrationBoxes.length > 0) {
+            infoText += `
+(已应用标定: ${app.calibrationPoints.length} 个点, ${app.calibrationBoxes.length} 个框)`;
+        }
+        $("algoResultText").textContent = infoText;
+        const stateResp = await fetch("/api/state");
+        const stateJson = await stateResp.json();
+        if (stateResp.ok) applyState(stateJson);
         const image = $("mainImage");
-        if (image) {
+        if (image && !image.hidden) {
             const base = image.src.split("?")[0];
             image.src = `${base}?t=${Date.now()}`;
         }
-        if (result.result) {
-            $("algoResultText").textContent = JSON.stringify(result.result, null, 2);
-        } else {
-            $("algoResultText").textContent = "推理成功，无详细数据。";
-        }
-        showNotice("推理完成，已自动替换当前点位原图");
+        showNotice("推理完成");
       } catch (error) {
         showNotice(error.message, true);
       } finally {
@@ -1996,41 +2370,459 @@ HTML_PAGE = r"""<!doctype html>
       }
     });
 
-    $("calibrateButton").addEventListener("click", () => {
-        const panel = $("calibrationPanel");
-        panel.hidden = !panel.hidden;
-    });
+    /* 标定按钮已移除，面板常驻显示 */
 
-    $("startPointCalibrate").addEventListener("click", () => {
-        app.calibrateMode = !app.calibrateMode;
+    let boxCalibrateTimeout = null;
+    function setCalibrationMode(mode) {
+        app.calibrateMode = mode === "point";
+        app.boxCalibrateMode = mode === "box";
         $("startPointCalibrate").classList.toggle("active", app.calibrateMode);
-        $("mainImage").style.cursor = app.calibrateMode ? "crosshair" : "default";
+        $("boxCalibrateToggle").classList.toggle("active", app.boxCalibrateMode);
+        const img = $("mainImage");
+        if (img) img.style.cursor = (app.calibrateMode || app.boxCalibrateMode) ? "crosshair" : "default";
+        
+        if (boxCalibrateTimeout) {
+            clearTimeout(boxCalibrateTimeout);
+            boxCalibrateTimeout = null;
+        }
+        if (app.boxCalibrateMode) {
+            boxCalibrateTimeout = setTimeout(() => {
+                if (app.boxCalibrateMode && !app.boxDrag) {
+                    setCalibrationMode("");
+                    showNotice("画框超时，已恢复拖拽");
+                }
+            }, 5000);
+        }
+    }
+    $("startPointCalibrate").addEventListener("click", () => {
+        setCalibrationMode(app.calibrateMode ? "" : "point");
         if (app.calibrateMode) showNotice("点击图片进行标定点，再次点击按钮结束标定");
     });
-
+    $("boxCalibrateToggle").addEventListener("click", () => {
+        setCalibrationMode(app.boxCalibrateMode ? "" : "box");
+        if (app.boxCalibrateMode) showNotice("请拖拽画框（5秒内未操作将自动退出）");
+    });
+    $("clearCalibrate").addEventListener("click", () => {
+        if (app.calibrationPoints) app.calibrationPoints.length = 0;
+        if (app.calibrationBoxes) app.calibrationBoxes.length = 0;
+        renderCalibrationPoints();
+        renderCalibrationBoxes();
+        renderPointOverlays();
+        renderBoxOverlays();
+    });
+    $("boxCalibrateToggle").addEventListener("click", () => {
+        setCalibrationMode(app.boxCalibrateMode ? "" : "box");
+        if (app.boxCalibrateMode) showNotice("在图片上拖拽画矩形标定框，再次点击按钮结束");
+    });
+    $("clearCalibrate").addEventListener("click", () => {
+        if (app.calibrationPoints) app.calibrationPoints.length = 0;
+        if (app.calibrationBoxes) app.calibrationBoxes.length = 0;
+        renderCalibrationPoints();
+        renderCalibrationBoxes();
+        renderPointOverlays();
+        renderBoxOverlays();
+    });
+    $("boxCalibrateToggle").addEventListener("click", () => {
+        setCalibrationMode(app.boxCalibrateMode ? "" : "box");
+        if (app.boxCalibrateMode) showNotice("在图片上拖拽画矩形标定框，再次点击按钮结束");
+    });
     $("clearCalibrate").addEventListener("click", () => {
         app.calibrationPoints = [];
+        app.calibrationBoxes = [];
         renderCalibrationPoints();
+        renderCalibrationBoxes();
     });
+    function imageContentRect(img) {
+        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.textContent = String(value);
+            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
+            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
+            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
+            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    (function setupBoxCalibration() {
+        const viewport = $("imageViewport");
+        const img = $("mainImage");
+        viewport.addEventListener("mousedown", event => {
+            if (!app.boxCalibrateMode || event.button !== 0) return;
+            const r = imageContentRect(img);
+            if (!r) return;
+            const sx = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
+            const sy = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+            app.boxDrag = { sx, sy, clientX: event.clientX, clientY: event.clientY, startX: event.clientX, startY: event.clientY };
+            if (boxCalibrateTimeout) {
+                clearTimeout(boxCalibrateTimeout);
+                boxCalibrateTimeout = null;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mousemove", event => {
+            if (!app.boxDrag) return;
+            app.boxDrag.clientX = event.clientX;
+            app.boxDrag.clientY = event.clientY;
+            const vr = viewport.getBoundingClientRect();
+            let preview = document.getElementById("boxPreview");
+            if (!preview) {
+                preview = document.createElement("div");
+                preview.id = "boxPreview";
+                preview.className = "box-preview";
+                viewport.appendChild(preview);
+            }
+            preview.style.display = "block";
+            preview.style.left = (Math.min(event.clientX, app.boxDrag.startX) - vr.left) + "px";
+            preview.style.top = (Math.min(event.clientY, app.boxDrag.startY) - vr.top) + "px";
+            preview.style.width = Math.abs(event.clientX - app.boxDrag.startX) + "px";
+            preview.style.height = Math.abs(event.clientY - app.boxDrag.startY) + "px";
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mouseup", event => {
+            if (!app.boxDrag) return;
+            const r = imageContentRect(img);
+            if (r) {
+                const ex = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
+                const ey = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+                const x1 = Math.round(Math.max(0, Math.min(app.boxDrag.sx, ex)));
+                const y1 = Math.round(Math.max(0, Math.min(app.boxDrag.sy, ey)));
+                const x2 = Math.round(Math.min(img.naturalWidth, Math.max(app.boxDrag.sx, ex)));
+                const y2 = Math.round(Math.min(img.naturalHeight, Math.max(app.boxDrag.sy, ey)));
+                if (x2 - x1 >= 2 && y2 - y1 >= 2) {
+                    if (app.calibrationBoxes) {
+                        app.calibrationBoxes.length = 0; // 全局唯一，替换旧框
+                    }
+                    app.calibrationBoxes.push({ x1, y1, x2, y2 });
+                    renderCalibrationBoxes();
+                }
+            }
+            app.boxDrag = null;
+            const preview = document.getElementById("boxPreview");
+            if (preview) preview.style.display = "none";
+            setCalibrationMode(""); // 画框完成，退出模式，恢复拖动
+        }, true);
+    })();
 
+    function imageContentRect(img) {
+        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.textContent = String(value);
+            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
+            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
+            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
+            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    window.addEventListener("resize", () => {
+      renderPointOverlays();
+      renderBoxOverlays();
+    });
+    (function setupBoxCalibration() {
+        const viewport = $("imageViewport");
+        const img = $("mainImage");
+        let drag = null;
+        viewport.addEventListener("mousedown", event => {
+            if (!app.boxCalibrateMode || event.button !== 0) return;
+            const r = imageContentRect(img);
+            if (!r) return;
+            const sx = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
+            const sy = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+            drag = { sx, sy, clientX: event.clientX, clientY: event.clientY, startX: event.clientX, startY: event.clientY };
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mousemove", event => {
+            if (!drag) return;
+            drag.clientX = event.clientX;
+            drag.clientY = event.clientY;
+            const vr = viewport.getBoundingClientRect();
+            let preview = document.getElementById("boxPreview");
+            if (!preview) {
+                preview = document.createElement("div");
+                preview.id = "boxPreview";
+                preview.className = "box-preview";
+                viewport.appendChild(preview);
+            }
+            preview.style.display = "block";
+            preview.style.left = (Math.min(event.clientX, drag.startX) - vr.left) + "px";
+            preview.style.top = (Math.min(event.clientY, drag.startY) - vr.top) + "px";
+            preview.style.width = Math.abs(event.clientX - drag.startX) + "px";
+            preview.style.height = Math.abs(event.clientY - drag.startY) + "px";
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mouseup", event => {
+            if (!drag) return;
+            const r = imageContentRect(img);
+            if (r) {
+                const ex = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
+                const ey = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+                const x1 = Math.round(Math.max(0, Math.min(drag.sx, ex)));
+                const y1 = Math.round(Math.max(0, Math.min(drag.sy, ey)));
+                const x2 = Math.round(Math.min(img.naturalWidth, Math.max(drag.sx, ex)));
+                const y2 = Math.round(Math.min(img.naturalHeight, Math.max(drag.sy, ey)));
+                if (x2 - x1 >= 2 && y2 - y1 >= 2) {
+                    app.calibrationBoxes.push({ x1, y1, x2, y2 });
+                    renderCalibrationBoxes();
+                }
+            }
+            drag = null;
+            const preview = document.getElementById("boxPreview");
+            if (preview) preview.style.display = "none";
+        }, true);
+    })();
+    function imageContentRect(img) {
+        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.textContent = String(value);
+            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
+            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
+            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
+            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    window.addEventListener("resize", () => {
+      renderPointOverlays();
+      renderBoxOverlays();
+    });
+    function imageContentRect(img) {
+        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.title = `点 ${i + 1}: ${value}`;
+            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
+            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
+            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
+            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    window.addEventListener("resize", () => {
+      renderPointOverlays();
+      renderBoxOverlays();
+    });
     $("mainImage").addEventListener("click", e => {
         if (!app.calibrateMode) return;
-        const img = e.target;
-        const rect = img.getBoundingClientRect();
-        const scaleX = img.naturalWidth / rect.width;
-        const scaleY = img.naturalHeight / rect.height;
-        const x = Math.round((e.clientX - rect.left) * scaleX);
-        const y = Math.round((e.clientY - rect.top) * scaleY);
-        app.calibrationPoints.push({x, y});
+        const r = imageContentRect(e.target);
+        if (!r) return;
+        const x = Math.round((e.clientX - r.left) / r.width * e.target.naturalWidth);
+        const y = Math.round((e.clientY - r.top) / r.height * e.target.naturalHeight);
+        const idx = app.calibrationPoints.length;
+        app.calibrationPoints.push({x, y, stage: 3, value: idx + 1});
         renderCalibrationPoints();
+        renderPointOverlays();
     });
 
     function renderCalibrationPoints() {
         const list = $("calibrationPointList");
         if (!list) return;
-        list.innerHTML = app.calibrationPoints.map((p, i) => 
-            `<div class="calibration-point-item">${i+1}: (${p.x}, ${p.y})</div>`
+        list.innerHTML = app.calibrationPoints.map((p, i) => {
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            return `<div class="calibration-point-item">
+              <span>${i + 1}</span>
+              <input type="number" step="any" value="${String(value).replace(/"/g, "&quot;")}" data-index="${i}" class="calibration-value-input" title="点数值">
+            </div>`;
+        }).join("");
+        list.querySelectorAll(".calibration-value-input").forEach(input => {
+            input.addEventListener("change", event => {
+                const idx = Number(event.target.dataset.index);
+                const raw = event.target.value.trim();
+                if (!app.calibrationPoints[idx]) return;
+                if (raw === "") {
+                    delete app.calibrationPoints[idx].value;
+                } else {
+                    const num = Number(raw);
+                    app.calibrationPoints[idx].value = Number.isFinite(num) ? num : raw;
+                }
+            });
+        });
+    }
+    function renderCalibrationBoxes() {
+        const list = $("calibrationBoxList");
+        if (!list) return;
+        list.innerHTML = app.calibrationBoxes.map((b, i) =>
+            `<div class="calibration-point-item">框${i + 1}: (${b.x1},${b.y1})-(${b.x2},${b.y2})</div>`
         ).join("");
+        renderBoxOverlays();
     }
 
     $("mainImage").addEventListener("error", () => {
@@ -2041,6 +2833,8 @@ HTML_PAGE = r"""<!doctype html>
       const state = ensureViewState();
       if (state) {
         applyViewState(state);
+        renderBoxOverlays();
+        renderPointOverlays();
       }
     });
 
@@ -2051,7 +2845,7 @@ HTML_PAGE = r"""<!doctype html>
       style.id = "patch-compact-ui-v2";
       style.textContent = `
 .workspace {
-  grid-template-columns: 132px minmax(0, 1fr) !important;
+  grid-template-columns: 132px minmax(0, 1fr) var(--ref-width, 120px) !important;
   gap: 8px !important;
 }
 .info-panel {
@@ -2121,7 +2915,7 @@ HTML_PAGE = r"""<!doctype html>
   display: flex !important;
   align-items: center !important;
   gap: 4px !important;
-  margin-bottom: 6px !important;
+  margin-bottom: 16px !important;
 }
 .search-row input {
   display: block !important;
@@ -2170,6 +2964,50 @@ HTML_PAGE = r"""<!doctype html>
       document.head.appendChild(style);
     })();
 
+    (function setupRefResize() {
+      let resizing = false;
+      const handle = $("refResize");
+      if (!handle) return;
+      handle.addEventListener("mousedown", event => {
+        if (event.button !== 0) return;
+        resizing = true;
+        event.preventDefault();
+        document.body.style.userSelect = "none";
+      });
+      document.addEventListener("mousemove", event => {
+        if (!resizing) return;
+        const width = Math.max(100, Math.min(600, window.innerWidth - event.clientX));
+        document.documentElement.style.setProperty("--ref-width", width + "px");
+      });
+      document.addEventListener("mouseup", () => {
+        if (!resizing) return;
+        resizing = false;
+        document.body.style.userSelect = "";
+      });
+    })();
+    (function setupRefResize() {
+      let resizing = false;
+      const handle = $("refResize");
+      if (!handle) return;
+      handle.addEventListener("mousedown", event => {
+        if (event.button !== 0) return;
+        resizing = true;
+        event.preventDefault();
+        document.body.style.userSelect = "none";
+      });
+      document.addEventListener("mousemove", event => {
+        if (!resizing) return;
+        const width = Math.max(100, Math.min(600, window.innerWidth - event.clientX));
+        document.documentElement.style.setProperty("--ref-width", width + "px");
+        renderPointOverlays();
+        renderBoxOverlays();
+      });
+      document.addEventListener("mouseup", () => {
+        if (!resizing) return;
+        resizing = false;
+        document.body.style.userSelect = "";
+      });
+    })();
     fetch("/api/state")
       .then(response => response.json().then(result => {
         if (!response.ok) throw new Error(result.error || "读取失败");
@@ -3761,6 +4599,8 @@ def build_state(accuracy: dict[str, Any]) -> list[dict[str, Any]]:
         blur = sum(1 for item in normalized_images if item["auditStatus"] == 3)
         detected = correct + inaccuracy
         total = len(normalized_images)
+        if not normalized_images:
+            continue
         categories.append({
             "algoType": algo_type,
             "images": normalized_images,
@@ -3984,6 +4824,7 @@ class ReviewSessionOptions:
     direct_problem_images: list[str] | None = None
     direct_errors: list[str] | None = None
     trueno_inference_mode: str = "local"
+    ref_panel_width: int = 120
 
     def session_kwargs(self) -> dict[str, Any]:
         return {
@@ -4022,6 +4863,7 @@ class ReviewSessionOptions:
             "direct_problem_images": self.direct_problem_images,
             "direct_errors": self.direct_errors,
             "trueno_inference_mode": self.trueno_inference_mode,
+            "ref_panel_width": self.ref_panel_width,
         }
 
 
@@ -4072,6 +4914,7 @@ class ReviewSession:
         direct_problem_images: list[str] | None = None,
         direct_errors: list[str] | None = None,
         trueno_inference_mode: str = "local",
+        ref_panel_width: int = 120,
     ) -> None:
         self.input_package = input_package
         self.source_package = Path(source_package) if source_package is not None else None
@@ -4082,6 +4925,7 @@ class ReviewSession:
         self.direct_problem_images = direct_problem_images or []
         self.direct_errors = direct_errors or []
         self.trueno_inference_mode = trueno_inference_mode
+        self.ref_panel_width = ref_panel_width
         self.output_root = output_root
         self.config_path = config_path
         self.save_problem_images = save_problem_images
@@ -4397,15 +5241,18 @@ class ReviewSession:
                 info = self.infer_results.get(key)
                 if info:
                     item["inferred"] = True
-                    item["bbox"] = info["bbox"]
+                    if info.get("bbox"):
+                        item["bbox"] = info["bbox"]
+                    else:
+                        item.pop("bbox", None)
                 else:
                     item["inferred"] = False
 
     def infer_image_path(self, algo_type: str, image_name: str) -> Path | None:
-        key = (algo_type, image_name)
-        if key not in self.infer_results:
-            return None
-        return self.infer_image_root / algo_type / image_name
+        path = self.infer_image_root / algo_type / image_name
+        if path.is_file():
+            return path
+        return None
 
     # === patch: replace-image ===
     def replace_image(self, algo_type: str, image_name: str, payload: bytes) -> dict[str, Any]:
@@ -5276,6 +6123,7 @@ class ReviewSession:
                 "showMarkSameRecognition": self.show_mark_same_recognition,
                 "exitAfterExport": self.exit_after_export,
                 "webHotkeys": self.web_hotkeys,
+                "refPanelWidth": self.ref_panel_width,
             }
 
     def navigate(self, category_index: int, image_index: int) -> dict[str, Any]:
@@ -5295,8 +6143,8 @@ class ReviewSession:
             if audit_status not in (0, 1, 2, 3):
                 raise ValueError(f"auditStatus 无效: {audit_status}")
 
-            matched_index: int | None = None
-            for stat_index, stat in enumerate(categories):
+            matched_algo_type: str | None = None
+            for stat in categories:
                 if not isinstance(stat, dict) or str(stat.get("algoType") or "") != algo_type:
                     continue
                 images = stat.get("imagesData")
@@ -5304,7 +6152,7 @@ class ReviewSession:
                     raise IndexError(f"点位索引无效: {algo_type}/{index}")
                 images[index]["auditStatus"] = audit_status
                 calculate_statistics(stat)
-                matched_index = stat_index
+                matched_algo_type = algo_type
                 if audit_status in (2, 3):
                     self._ensure_problem_image_record(algo_type, images[index], audit_status)
                 else:
@@ -5312,11 +6160,14 @@ class ReviewSession:
                     if image_name:
                         self.backup_records.pop(f"{algo_type}/{image_name}", None)
                 break
-            if matched_index is None:
+            if matched_algo_type is None:
                 raise KeyError(f"不存在的 algoType: {algo_type}")
-
+            categories_state = self._current_categories()
+            matched_index = next(
+                (i for i, category in enumerate(categories_state) if category["algoType"] == matched_algo_type),
+                0,
+            )
             if advance:
-                categories_state = self._current_categories()
                 self._set_position(*self._next_position(matched_index, index, categories_state))
             else:
                 self._set_position(matched_index, index)
@@ -5329,8 +6180,8 @@ class ReviewSession:
             if not isinstance(categories, list):
                 raise ValueError("accuracy.json 缺少 data.statistic 数组")
 
-            matched_index: int | None = None
-            for stat_index, stat in enumerate(categories):
+            matched_algo_type: str | None = None
+            for stat in categories:
                 if not isinstance(stat, dict) or str(stat.get("algoType") or "") != algo_type:
                     continue
                 images = stat.get("imagesData")
@@ -5340,12 +6191,15 @@ class ReviewSession:
                     if isinstance(item, dict):
                         item["auditStatus"] = 1
                 calculate_statistics(stat)
-                matched_index = stat_index
+                matched_algo_type = algo_type
                 break
-            if matched_index is None:
+            if matched_algo_type is None:
                 raise KeyError(f"不存在的 algoType: {algo_type}")
-
             categories_state = self._current_categories()
+            matched_index = next(
+                (i for i, category in enumerate(categories_state) if category["algoType"] == matched_algo_type),
+                0,
+            )
             next_category = matched_index + 1
             if next_category < len(categories_state):
                 self._set_position(next_category, 0)
@@ -5362,9 +6216,9 @@ class ReviewSession:
             if not isinstance(categories, list):
                 raise ValueError("accuracy.json 缺少 data.statistic 数组")
 
-            matched_index: int | None = None
+            matched_algo_type: str | None = None
             marked = 0
-            for stat_index, stat in enumerate(categories):
+            for stat in categories:
                 if not isinstance(stat, dict) or str(stat.get("algoType") or "") != algo_type:
                     continue
                 images = stat.get("imagesData")
@@ -5386,13 +6240,17 @@ class ReviewSession:
                         if image_name:
                             self.backup_records.pop(f"{algo_type}/{image_name}", None)
                 calculate_statistics(stat)
-                matched_index = stat_index
+                matched_algo_type = algo_type
                 break
-            if matched_index is None:
+            if matched_algo_type is None:
                 raise KeyError(f"不存在的 algoType: {algo_type}")
             if marked == 0:
                 raise ValueError("当前识别结果类别没有未确认点位")
-
+            categories_state = self._current_categories()
+            matched_index = next(
+                (i for i, category in enumerate(categories_state) if category["algoType"] == matched_algo_type),
+                0,
+            )
             self._set_position(matched_index, self.image_index)
             self._persist_state()
             return self.state()
@@ -5408,20 +6266,16 @@ class ReviewSession:
             keyword = _normalize_search_key(keyword)
             if not keyword:
                 raise ValueError("搜索关键词不能为空（已去除空白、tab 等字符）")
-            categories = self.accuracy.get("data", {}).get("statistic")
-            if not isinstance(categories, list):
+            categories = self._current_categories()
+            if not categories:
                 raise ValueError("accuracy.json 缺少 data.statistic 数组")
             kw_lower = keyword.lower()
             # 三个字段分别记录首次命中
             hit_point_name: tuple[int, int, str] | None = None
             hit_point_code: tuple[int, int, str] | None = None
             hit_image_name: tuple[int, int, str] | None = None
-            for stat_index, stat in enumerate(categories):
-                if not isinstance(stat, dict):
-                    continue
-                images = stat.get("imagesData")
-                if not isinstance(images, list):
-                    continue
+            for stat_index, category in enumerate(categories):
+                images = category.get("images") or []
                 for image_index, item in enumerate(images):
                     if not isinstance(item, dict):
                         continue
@@ -5471,7 +6325,7 @@ class ReviewSession:
             self._persist_state()
             return self.state()
 
-    def infer_image(self, algo_type: str, image_name: str, helpers: Any = None) -> dict[str, Any]:
+    def infer_image(self, algo_type: str, image_name: str, helpers: Any = None, calibration: Any = None) -> dict[str, Any]:
         with self.lock:
             src = self.image_tree / algo_type / image_name
             if not src.is_file():
@@ -5502,6 +6356,8 @@ class ReviewSession:
             ]
             if helpers:
                 cmd.extend(["--helpers", json.dumps(helpers)])
+            if calibration:
+                cmd.extend(["--calibration", json.dumps(calibration)])
             
             try:
                 subprocess.run(cmd, cwd=str(trueno_dir), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -5510,9 +6366,17 @@ class ReviewSession:
                 raise ValueError(f"模型推理失败: {err_msg}")
             
             if temp_img.is_file():
-                payload = temp_img.read_bytes()
-                # 复用 replace_image 逻辑，会自动备份旧图、覆盖目标图片并持久化状态
-                self.replace_image(algo_type, image_name, payload)
+                out_dir = self.infer_image_root / algo_type
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_path = out_dir / image_name
+                try:
+                    os.replace(temp_img, out_path)
+                except OSError:
+                    shutil.copy2(temp_img, out_path)
+                    try:
+                        temp_img.unlink()
+                    except OSError:
+                        pass
                 
                 res_data = {}
                 if temp_res.is_file():
@@ -5527,6 +6391,12 @@ class ReviewSession:
                 except OSError:
                     pass
                 
+                detections = res_data.get("detections") if isinstance(res_data, dict) else None
+                bbox = None
+                if isinstance(detections, list) and len(detections) == 1:
+                    bbox = detections[0].get("bbox")
+                self.infer_results[(algo_type, image_name)] = {"bbox": bbox, "manual": True}
+                self._persist_state()
                 return {"ok": True, "result": res_data}
             else:
                 raise ValueError("推理引擎未生成输出图片")
@@ -5964,7 +6834,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 result = session.infer_image(
                     str(payload.get("algoType") or ""),
                     str(payload.get("imageName") or ""),
-                    helpers=payload.get("helpers")
+                    helpers=payload.get("helpers"),
+                    calibration=payload.get("calibration"),
                 )
                 self.send_json(result)
                 return
@@ -6197,6 +7068,9 @@ def run_interactive_mode(
     review_snapshot_enabled = load_authority_review_snapshot_enabled(
         Path(__file__).resolve().parent
     )
+    ref_panel_width = load_authority_ref_panel_width(
+        Path(__file__).resolve().parent
+    )
     raise_process_priority()
     if state_dir is not None and review_snapshot_enabled:
         try:
@@ -6235,6 +7109,7 @@ def run_interactive_mode(
         direct_problem_images=direct_problem_images,
         direct_errors=direct_errors,
         trueno_inference_mode=trueno_inference_mode,
+        ref_panel_width=ref_panel_width,
         recognition_red_keywords=recognition_red_keywords,
         point_name_red_keywords=point_name_red_keywords,
         point_name_end_open=point_name_end_open,
