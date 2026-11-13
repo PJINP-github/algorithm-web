@@ -982,3 +982,7 @@ Offline_Review:
   trueno_inference_mode: local
   # 右侧参考与预览区默认宽度（像素），可拖拽调整（100~600）
   ref_panel_width: 120
+  # === patch-detail-iou ===
+  # detail_*.zip 标定框/推理框 IoU 命中阈值（0~1），默认 0.5。
+  detail_iou_threshold: 0.5
+  # === /patch-detail-iou ===

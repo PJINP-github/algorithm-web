@@ -156,6 +156,197 @@ def load_authority_ref_panel_width(model_root: Path) -> int:
         return 120
 
 
+# === patch-detail-iou ===
+def load_authority_detail_iou_threshold(model_root: Path) -> float:
+    """从 model/authority.yaml 读取 Offline_Review.detail_iou_threshold。默认 0.5。"""
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return 0.5
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return 0.5
+    if not isinstance(data, dict):
+        return 0.5
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return 0.5
+    value = block.get("detail_iou_threshold", 0.5)
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError):
+        return 0.5
+    return max(0.0, min(1.0, threshold))
+
+
+def _detail_area_rect(area: Any) -> tuple[float, float, float, float] | None:
+    """把区域规范化为外接矩形 (x1,y1,x2,y2)。
+    支持：[x1,y1,x2,y2,...] 扁平坐标、[[x,y],...] 顶点、[{'x':..,'y':..},...]、
+    {'areas': [...]} / {'points': [...]} 包装。
+    """
+    if area is None:
+        return None
+    if isinstance(area, dict):
+        for key in ("areas", "points", "bbox", "roi"):
+            if key in area:
+                return _detail_area_rect(area[key])
+        return None
+    if isinstance(area, (list, tuple)):
+        if not area:
+            return None
+        first = area[0]
+        if isinstance(first, (list, tuple)) and len(first) >= 2:
+            xs: list[float] = []
+            ys: list[float] = []
+            for point in area:
+                if isinstance(point, (list, tuple)) and len(point) >= 2:
+                    try:
+                        xs.append(float(point[0]))
+                        ys.append(float(point[1]))
+                    except (TypeError, ValueError):
+                        return None
+            if not xs:
+                return None
+            return (min(xs), min(ys), max(xs), max(ys))
+        if isinstance(first, dict):
+            xs = []
+            ys = []
+            for point in area:
+                if isinstance(point, dict):
+                    try:
+                        xs.append(float(point.get("x")))
+                        ys.append(float(point.get("y")))
+                    except (TypeError, ValueError):
+                        return None
+            if not xs:
+                return None
+            return (min(xs), min(ys), max(xs), max(ys))
+        flat: list[float] = []
+        for value in area:
+            try:
+                flat.append(float(value))
+            except (TypeError, ValueError):
+                return None
+        if len(flat) >= 4:
+            return (
+                min(flat[0::2]),
+                min(flat[1::2]),
+                max(flat[0::2]),
+                max(flat[1::2]),
+            )
+    return None
+
+
+def _detail_first_rect(candidates: list[Any]) -> tuple[float, float, float, float] | None:
+    for candidate in candidates:
+        rect = _detail_area_rect(candidate)
+        if rect is not None and rect[2] > rect[0] and rect[3] > rect[1]:
+            return rect
+    return None
+
+
+def _detail_mark_polygons(record: dict[str, Any], algo_type: str) -> list[Any]:
+    """标定框候选（按优先级）：
+    1) record.req.parameter[algo_type].on_intersection_output[*].points
+    2) record.areas（规范化副本）
+    明确排除 record.marks / req.parameter[algo_type].marks（刻度点，不是框）。
+    """
+    candidates: list[Any] = []
+    req = record.get("req") if isinstance(record.get("req"), dict) else {}
+    parameter = req.get("parameter") if isinstance(req.get("parameter"), dict) else {}
+    block: Any = parameter.get(algo_type) if isinstance(parameter, dict) else None
+    if not isinstance(block, dict):
+        block = parameter if isinstance(parameter, dict) else None
+    if isinstance(block, dict):
+        for entry in block.get("on_intersection_output") or []:
+            if isinstance(entry, dict) and entry.get("points") is not None:
+                candidates.append(entry.get("points"))
+    areas = record.get("areas")
+    if isinstance(areas, list):
+        for area in areas:
+            candidates.append(area)
+    return candidates
+
+
+def _detail_result_polygons(record: dict[str, Any]) -> list[Any]:
+    """推理框候选（按优先级）：
+    1) record.results[*].pos[*].areas
+    2) record.res_raw.results[*].pos[*].areas
+    """
+    candidates: list[Any] = []
+    for key in ("results", "res_raw"):
+        block = record.get(key)
+        if not isinstance(block, dict):
+            continue
+        for result in block.get("results") or []:
+            if not isinstance(result, dict):
+                continue
+            for pos in result.get("pos") or []:
+                if isinstance(pos, dict) and pos.get("areas") is not None:
+                    candidates.append(pos.get("areas"))
+    return candidates
+
+
+def _detail_coverage(
+    mark: tuple[float, float, float, float],
+    result: tuple[float, float, float, float],
+) -> tuple[float, bool]:
+    ax1, ay1, ax2, ay2 = mark
+    bx1, by1, bx2, by2 = result
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1) # mark
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1) # result
+    
+    if area_b <= 0:
+        return 0.0, False
+        
+    coverage = inter / area_b
+    # 如果交集的面积等于推理框面积（完全在内部），强制 1.0 避免浮点误差
+    if inter > 0 and abs(inter - area_b) < 1e-3:
+        coverage = 1.0
+        
+    warn_bad = False
+    # 如果推理框面积远大于标定框(>1.2倍)，且未完全包裹标定框(交集<标定框的90%)
+    if area_b > area_a * 1.2 and inter < area_a * 0.9:
+        warn_bad = True
+        
+    return coverage, warn_bad
+
+
+def _detail_raw_points(record: dict[str, Any], algo_type: str) -> list[list[int]] | None:
+    polys = _detail_mark_polygons(record, algo_type)
+    if not polys:
+        return None
+    p = polys[0]
+    if isinstance(p, dict):
+        p = p.get("points", [])
+    if isinstance(p, list) and len(p) > 0 and isinstance(p[0], dict):
+        return [[int(pt["x"]), int(pt["y"])] for pt in p]
+    if isinstance(p, list) and len(p) >= 4 and not isinstance(p[0], (list, tuple)):
+        return [[int(p[i]), int(p[i+1])] for i in range(0, len(p)-1, 2)]
+    if isinstance(p, list) and len(p) >= 4 and isinstance(p[0], (list, tuple)):
+        return [[int(pt[0]), int(pt[1])] for pt in p]
+    return None
+
+
+def _detail_iou_for_record(record: dict[str, Any], algo_type: str) -> tuple[float, bool, bool]:
+    mark = _detail_first_rect(_detail_mark_polygons(record, algo_type))
+    result = _detail_first_rect(_detail_result_polygons(record))
+    if mark is None:
+        return 0.0, False, False
+    if result is None:
+        return 0.0, False, True
+    cov, warn_bad = _detail_coverage(mark, result)
+    return cov, warn_bad, False
+# === /patch-detail-iou ===
+
+
 def _luminance(hex_color: str) -> float:
     s = str(hex_color or "").lstrip("#")
     if len(s) != 6:
@@ -733,6 +924,59 @@ HTML_PAGE = r"""<!doctype html>
     }
     .notice.error { border-color: var(--red); }
     #calibrateButton { display: none !important; }
+    /* === patch-detail-iou === */
+    #refResize { display: none !important; }
+    .detail-iou-container {
+      position: sticky;
+      top: 0;
+      z-index: 6;
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      border-bottom: 1px solid var(--line);
+      background: #141c24;
+    }
+    .detail-iou-badge {
+      min-height: 24px;
+      height: 24px;
+      line-height: 24px;
+      padding: 0 2px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+      text-align: center;
+    }
+    .detail-iou-badge.hit { color: var(--green); font-weight: 700; }
+    .detail-iou-badge.miss { color: var(--red); font-weight: 700; }
+    
+    .detail-iou-btn {
+      margin: 0;
+      padding: 0;
+      min-height: 24px;
+      height: 24px;
+      line-height: 24px;
+      font-size: 11px;
+      text-align: center;
+      background: #1f2a35;
+      border: none;
+      border-top: 1px solid var(--line);
+      color: var(--blue);
+      cursor: pointer;
+    }
+    .detail-iou-btn:hover { background: #2a3846; }
+    
+    .detail-iou-warn {
+      min-height: 24px;
+      height: 24px;
+      line-height: 24px;
+      font-size: 11px;
+      font-weight: 700;
+      text-align: center;
+      color: #ff5c5c;
+      background: #2c1515;
+    }
+    /* === /patch-detail-iou === */
     .ref-panel {
       position: relative;
       border: 1px solid var(--line);
@@ -1089,6 +1333,11 @@ HTML_PAGE = r"""<!doctype html>
       </section>
       <aside class="ref-panel" id="refPanel">
         <div class="ref-resize" id="refResize" title="拖拽调整宽度"></div>
+        <div id="detailIouContainer" class="detail-iou-container" hidden>
+            <div id="detailIouBadge" class="detail-iou-badge">—</div>
+            <button id="toggleCalibButton" class="detail-iou-btn" hidden>绘制标定框</button>
+            <div id="detailIouWarn" class="detail-iou-warn" hidden></div>
+        </div>
       </aside>
     </section>
     <footer class="bottombar">
@@ -1495,6 +1744,7 @@ HTML_PAGE = r"""<!doctype html>
         $("exportButton").hidden = !allDone();
         $("exportButton").classList.toggle("ready", allDone());
         refreshAutoClickUI();
+        renderDetailIou(null);
         return;
       }
       
@@ -1553,9 +1803,15 @@ HTML_PAGE = r"""<!doctype html>
       `;
       const image = $("mainImage");
       const useInfer = item.inferred === true;
-      image.src = useInfer
+      let baseSrc = useInfer
         ? `/infer_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`
         : `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      
+      const btn = $("toggleCalibButton");
+      if (btn && btn.dataset.mode === "calib" && !useInfer) {
+         baseSrc = `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      }
+      image.src = `${baseSrc}?t=${Date.now()}`;
       image.alt = item.pointName || item.imageName || "点位图片";
       image.hidden = false;
       $("emptyImage").hidden = true;
@@ -1597,8 +1853,75 @@ HTML_PAGE = r"""<!doctype html>
       $("exportButton").hidden = !allDone();
       $("exportButton").classList.toggle("ready", allDone());
       refreshAutoClickUI();
+      renderDetailIou(item);
     }
 
+    /* === patch-detail-iou === */
+    function renderDetailIou(item) {
+      const container = $("detailIouContainer");
+      const badge = $("detailIouBadge");
+      const btn = $("toggleCalibButton");
+      const warn = $("detailIouWarn");
+      if (!container) return;
+      
+      if (!item || typeof item.detail_iou !== "number") {
+        container.hidden = true;
+        return;
+      }
+      container.hidden = false;
+      
+      const percent = (item.detail_iou * 100).toFixed(1);
+      const hit = item.detail_iou_hit === true;
+      badge.textContent = `map@50: ${percent}%`;
+      badge.classList.toggle("hit", hit);
+      badge.classList.toggle("miss", !hit);
+      
+      if (item.has_calib) {
+        btn.hidden = false;
+        const vk = `${currentCategory()?.algoType}/${item.imageName}`;
+        if (btn.dataset.vk !== vk) {
+          btn.dataset.vk = vk;
+          btn.dataset.mode = "raw";
+          btn.textContent = "绘制标定框";
+        }
+      } else {
+        btn.hidden = true;
+      }
+      
+      if (item.detail_warn_no_res) {
+        warn.hidden = false;
+        warn.textContent = "[WARN:未检测推理框！]";
+      } else if (item.detail_warn_bad) {
+        warn.hidden = false;
+        warn.textContent = "[WARN:覆盖不合理！]";
+      } else {
+        warn.hidden = true;
+      }
+    }
+    
+    $("toggleCalibButton").addEventListener("click", () => {
+      const btn = $("toggleCalibButton");
+      const image = $("mainImage");
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item) return;
+      
+      const base = image.src.split("?")[0];
+      const parts = base.split("/");
+      const algoType = parts[parts.length-2];
+      const imageName = parts[parts.length-1];
+      
+      if (btn.dataset.mode === "raw") {
+        image.src = `/api/calib_image/${encodeURIComponent(algoType)}/${encodeURIComponent(imageName)}?t=${Date.now()}`;
+        btn.textContent = "恢复原图";
+        btn.dataset.mode = "calib";
+      } else {
+        image.src = `/image/${encodeURIComponent(algoType)}/${encodeURIComponent(imageName)}?t=${Date.now()}`;
+        btn.textContent = "绘制标定框";
+        btn.dataset.mode = "raw";
+      }
+    });
+    /* === /patch-detail-iou === */
     function viewKey(category, item) {
       if (!category || !item) return "";
       return `${category.algoType}/${item.imageName}`;
@@ -4217,7 +4540,23 @@ def is_complete_outer_zip(path: Path) -> bool:
             )
     except (OSError, zipfile.BadZipFile):
         return False
-    return len(names) == 2 and all(OUTER_INNER_PATTERN.match(name) for name in names)
+    # === patch-detail-iou ===
+    accuracy = [
+        name for name in names
+        if name.lower().startswith("accuracy_") and name.lower().endswith(".zip")
+    ]
+    image = [
+        name for name in names
+        if name.lower().startswith("image_result_") and name.lower().endswith(".zip")
+    ]
+    detail = [
+        name for name in names
+        if name.lower().startswith("detail_") and name.lower().endswith(".zip")
+    ]
+    if set(accuracy) | set(image) | set(detail) != set(names):
+        return False
+    return len(accuracy) == 1 and len(image) == 1 and len(detail) <= 1
+    # === /patch-detail-iou ===
 
 
 TEST_CODE_METADATA = {
@@ -4395,6 +4734,19 @@ def find_inner_zips(root: Path) -> tuple[Path, Path]:
     if len(accuracy) != 1 or len(image) != 1:
         raise ValueError(f"完整外层 ZIP 内层包数量错误: {root}")
     return accuracy[0], image[0]
+
+
+# === patch-detail-iou ===
+def find_detail_zip(root: Path) -> Path | None:
+    """detail_*.zip 可选：至多一个，没有则返回 None。"""
+    entries = [path for path in root.iterdir() if path.is_file() and path.suffix.lower() == ".zip"]
+    details = [path for path in entries if path.name.lower().startswith("detail_")]
+    if not details:
+        return None
+    if len(details) > 1:
+        raise ValueError(f"外层 ZIP 内包含多个 detail_*.zip: {details}")
+    return details[0]
+# === /patch-detail-iou ===
 
 
 def _normalize_search_key(text: Any) -> str:
@@ -4673,8 +5025,15 @@ def export_reviewed_package(
 
     with zipfile.ZipFile(input_package) as outer:
         outer_names = [info.filename for info in outer.infolist() if not info.is_dir()]
-        if len(outer_names) != 2:
-            raise ValueError("输入外层 ZIP 必须只包含两个内层 ZIP")
+        # === patch-detail-iou ===
+        # 允许输入含 detail_*.zip；导出时仍只写 accuracy_*.zip 和 image_result_*.zip。
+        accuracy_names = [name for name in outer_names if name.lower().startswith("accuracy_")]
+        image_names = [name for name in outer_names if name.lower().startswith("image_result_")]
+        if len(accuracy_names) != 1 or len(image_names) != 1:
+            raise ValueError(
+                "输入外层 ZIP 必须包含一个 accuracy_*.zip 和一个 image_result_*.zip"
+            )
+        # === /patch-detail-iou ===
         outer_extract = output_dir / "_outer"
         safe_extract(input_package, outer_extract)
 
@@ -4971,6 +5330,34 @@ class ReviewSession:
         self.image_json_path = find_single_file(self.image_root, "image.json")
         self.image_tree = self.image_root / "image"
         self.accuracy = load_json(self.accuracy_path)
+        # === patch-detail-iou ===
+        self.detail_iou_threshold = load_authority_detail_iou_threshold(
+            Path(__file__).resolve().parent
+        )
+        self.detail_zip = find_detail_zip(self.outer_root)
+        self.detail_records: dict[str, dict[str, Any]] = {}
+        if self.detail_zip is not None:
+            detail_root = temp_root / "detail"
+            safe_extract(self.detail_zip, detail_root)
+            try:
+                detail_path = find_single_file(detail_root, "detail.json")
+                detail_doc = load_json(detail_path)
+                raw_records = detail_doc.get("records") if isinstance(detail_doc, dict) else None
+                if isinstance(raw_records, dict):
+                    self.detail_records = {
+                        str(key): value
+                        for key, value in raw_records.items()
+                        if isinstance(value, dict)
+                    }
+                logging.info(
+                    "m 模式 detail_*.zip 已读取: %s（%d 条记录，阈值 %.2f）",
+                    self.detail_zip.name,
+                    len(self.detail_records),
+                    self.detail_iou_threshold,
+                )
+            except FileNotFoundError:
+                logging.warning("m 模式 detail_*.zip 内缺少 detail.json，忽略重合度显示")
+        # === /patch-detail-iou ===
         self.metadata = self._load_metadata()
         data = self.accuracy.get("data", {})
         fallback_audit_time = _format_archive_time(data.get("taskRunTime")) or "-"
@@ -5247,6 +5634,59 @@ class ReviewSession:
                         item.pop("bbox", None)
                 else:
                     item["inferred"] = False
+
+    # === patch-detail-iou ===
+    def _decorate_detail_iou(self, categories: list[dict[str, Any]]) -> None:
+        """为每个 item 注入 detail_iou / detail_iou_hit；detail 不存在时不注入。"""
+        if not self.detail_records:
+            for category in categories:
+                for item in category.get("images") or []:
+                    item.pop("detail_iou", None)
+                    item.pop("detail_iou_hit", None)
+            return
+        threshold = self.detail_iou_threshold
+        for category in categories:
+            algo_type = str(category.get("algoType") or "")
+            for item in category.get("images") or []:
+                record = self._lookup_detail_record(
+                    algo_type, str(item.get("imageName") or "")
+                )
+                if record is None:
+                    item.pop("detail_iou", None)
+                    item.pop("detail_iou_hit", None)
+                    continue
+                iou, warn_bad, warn_no_res = _detail_iou_for_record(record, algo_type)
+                item["detail_iou"] = round(float(iou), 4)
+                item["detail_iou_hit"] = bool(iou >= threshold)
+                item["detail_warn_bad"] = bool(warn_bad)
+                item["detail_warn_no_res"] = bool(warn_no_res)
+                item["has_calib"] = bool(_detail_raw_points(record, algo_type))
+
+    def _lookup_detail_record(
+        self, algo_type: str, image_name: str
+    ) -> dict[str, Any] | None:
+        """优先用 records[\"<algoType>|<imageName>\"] 直接查；
+        否则按 algo_type + image_url 的 basename 做规范化匹配。"""
+        key = f"{algo_type}|{image_name}"
+        direct = self.detail_records.get(key)
+        if isinstance(direct, dict):
+            return direct
+        target_algo = str(algo_type or "").strip().lower()
+        target_name = str(image_name or "").strip().lower()
+        if not target_algo and not target_name:
+            return None
+        target_stem = Path(target_name).stem
+        for value in self.detail_records.values():
+            if not isinstance(value, dict):
+                continue
+            record_algo = str(value.get("algo_type") or "").strip().lower()
+            record_name = Path(str(value.get("image_url") or "")).name.lower()
+            if record_algo != target_algo:
+                continue
+            if record_name == target_name or Path(record_name).stem == target_stem:
+                return value
+        return None
+    # === /patch-detail-iou ===
 
     def infer_image_path(self, algo_type: str, image_name: str) -> Path | None:
         path = self.infer_image_root / algo_type / image_name
@@ -6101,6 +6541,7 @@ class ReviewSession:
             categories = self._current_categories()
             self._clamp_position(categories)
             self._decorate_inference(categories)
+            self._decorate_detail_iou(categories)
             return {
                 "package": self.input_package.name,
                 "categories": categories,
@@ -6535,7 +6976,10 @@ class ReviewWorkspace:
                 uploaded_path,
                 self.rebuild_output_root,
                 self.options.config_path,
-                force_rebuild=True,
+                # === patch-detail-iou ===
+                # 已经是完整外层（含 detail）时直接进审核，避免 Y 模式整理丢失 detail。
+                force_rebuild=False,
+                # === /patch-detail-iou ===
                 database_path=self.options.database_path,
             )
             session_temp.mkdir(parents=True, exist_ok=True)
@@ -6672,6 +7116,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/infer_image/"):
             self.serve_infer_image(parsed.path)
             return
+        if parsed.path.startswith("/api/calib_image/"):
+            self.serve_calib_image(parsed.path)
+            return
         if parsed.path.startswith("/image/"):
             self.serve_image(parsed.path)
             return
@@ -6709,6 +7156,48 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         with image_path.open("rb") as image:
             shutil.copyfileobj(image, self.wfile)
+
+    def serve_calib_image(self, path: str) -> None:
+        parts = path.split("/")
+        if len(parts) != 5:
+            self.send_json({"error": "标定图路径无效"}, HTTPStatus.BAD_REQUEST)
+            return
+        algo_type = unquote(parts[3])
+        image_name = unquote(parts[4])
+        if Path(algo_type).name != algo_type or Path(image_name).name != image_name:
+            self.send_json({"error": "标定图路径无效"}, HTTPStatus.BAD_REQUEST)
+            return
+        session = self.server.workspace.session
+        if session is None:
+            self.send_json({"error": "当前没有可浏览的包"}, HTTPStatus.NOT_FOUND)
+            return
+        image_path = session.image_tree / algo_type / image_name
+        if not image_path.is_file():
+            self.send_json({"error": "图片不存在"}, HTTPStatus.NOT_FOUND)
+            return
+        
+        record = session._lookup_detail_record(algo_type, image_name)
+        pts = _detail_raw_points(record, algo_type) if record else None
+        
+        import cv2
+        import numpy as np
+        img = cv2.imread(str(image_path))
+        if img is None:
+            self.send_json({"error": "无法读取图片"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+            
+        if pts:
+            polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
+            cv2.polylines(img, [polygon], isClosed=True, color=(255, 150, 200), thickness=2)
+            
+        _, buffer = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        payload = buffer.tobytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
 
     def serve_image(self, path: str) -> None:
         parts = path.split("/")
