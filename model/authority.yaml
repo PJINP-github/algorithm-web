@@ -985,4 +985,20 @@ Offline_Review:
   # === patch-detail-iou ===
   # detail_*.zip 标定框/推理框 IoU 命中阈值（0~1），默认 0.5。
   detail_iou_threshold: 0.5
+  # === patch-abnormal-hotkey ===
+  # 绑定异常状态快捷键（默认小键盘点 .）
+  abnormal_hotkey: "."
+  # === patch-auto-abnormal ===
+  # 自动登记异常状态总开关
+  auto_abnormal:
+    enabled: false
+    # 当 IoU 小于此阈值时，自动登记“偏移”
+    auto_offset_threshold: 0.8
+  # === /patch-auto-abnormal ===
+  # === patch-auto-abnormal ===
+  # 开启 map@50 自动登记“偏移”：当异常点位的 IoU 小于此阈值时自动认定
+  auto_abnormal:
+    auto_offset_iou_threshold: 0.8
+  # === /patch-auto-abnormal ===
+  # === /patch-abnormal-hotkey ===
   # === /patch-detail-iou ===

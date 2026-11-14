@@ -13,6 +13,10 @@ cluster_by_recognition: n
 
 # Web 默认图片缩放比例。1 表示完整适配显示；大于 1 会默认放大。
 default_zoom: 1
+# === patch-draw-calib-default ===
+# 是否默认使用 OpenCV 绘制的标定框图，true 为默认显示标定图，false 为默认原图。
+Draw_a_calibration_box_in_OpenCV: false
+# === /patch-draw-calib-default ===
 
 # Web 是否显示“按时点击”按钮和 ms 下拉框。
 # 只有 yes 才显示；其他值都会隐藏且禁用，避免客户看到。

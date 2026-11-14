@@ -134,6 +134,79 @@ def load_authority_review_snapshot_enabled(model_root: Path) -> bool:
     return False
 
 
+def load_authority_abnormal_hotkey(model_root: Path) -> str:
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return "."
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return "."
+    if not isinstance(data, dict):
+        return "."
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return "."
+    return str(block.get("abnormal_hotkey", ".")).strip() or "."
+
+
+def load_authority_auto_offset_threshold(model_root: Path) -> float:
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return 0.0
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return 0.0
+    if not isinstance(data, dict):
+        return 0.0
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return 0.0
+    auto_block = block.get("auto_abnormal") or {}
+    if not isinstance(auto_block, dict):
+        return 0.0
+    value = auto_block.get("auto_offset_iou_threshold", 0.0)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def load_authority_auto_offset_threshold(model_root: Path) -> float:
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return 0.0
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return 0.0
+    if not isinstance(data, dict):
+        return 0.0
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return 0.0
+    auto_block = block.get("auto_abnormal") or {}
+    if not isinstance(auto_block, dict):
+        return 0.0
+    
+    # 必须是 true 才开启
+    if not auto_block.get("enabled", False):
+        return 0.0
+        
+    value = auto_block.get("auto_offset_threshold", 0.0)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def load_authority_ref_panel_width(model_root: Path) -> int:
     """从 model/authority.yaml 读取 Offline_Review.ref_panel_width。默认 120。"""
     project_root = Path(model_root).resolve().parent.parent
@@ -976,6 +1049,37 @@ HTML_PAGE = r"""<!doctype html>
       color: #ff5c5c;
       background: #2c1515;
     }
+    .abnormal-group {
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 4px;
+      padding: 4px 6px;
+      min-height: 30px;
+      box-sizing: border-box;
+      border-top: 1px solid var(--line);
+      align-items: center;
+      justify-content: center;
+    }
+    .abnormal-btn {
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 0;
+      height: 22px;
+      line-height: 20px;
+      font-size: 11px;
+      color: #fff;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .abnormal-btn.active {
+      border-color: #f2bf67;
+      background: #2a2e35;
+    }
     /* === /patch-detail-iou === */
     .ref-panel {
       position: relative;
@@ -1336,6 +1440,11 @@ HTML_PAGE = r"""<!doctype html>
         <div id="detailIouContainer" class="detail-iou-container" hidden>
             <div id="detailIouBadge" class="detail-iou-badge">—</div>
             <button id="toggleCalibButton" class="detail-iou-btn" hidden>绘制标定框</button>
+            <div id="abnormalGroup" class="abnormal-group" hidden>
+                <button class="abnormal-btn" data-type="偏移">偏移</button>
+                <button class="abnormal-btn" data-type="模糊">模糊</button>
+                <button class="abnormal-btn" data-type="遮掩">遮掩</button>
+            </div>
             <div id="detailIouWarn" class="detail-iou-warn" hidden></div>
         </div>
       </aside>
@@ -1348,6 +1457,7 @@ HTML_PAGE = r"""<!doctype html>
       <button id="wrongMarkedButton" title="跳到当前类别已标注为错的图片" hidden>跳到标注为错:0/0</button>
       <button id="problemMarkedButton" title="跳到当前类别已标注为问题图片的点位" hidden>跳到问题图片:0/0</button>
       <button id="sameRecognitionUnmarkedButton" title="跳到当前识别结果类别最左侧图片" hidden>分析类别跳转</button>
+      <button id="abnormalJumpButton" title="跳到异常且未选状态的点位" hidden>异常点位跳转</button>
       <button id="sameRecognitionMarkButton" title="批量标注当前识别结果类别中未确认的点位" hidden>批量标注</button>
       <select id="sameRecognitionMarkSelect" aria-label="批量标注结果" hidden>
         <option value="1">对</option>
@@ -1397,7 +1507,9 @@ HTML_PAGE = r"""<!doctype html>
       calibrationBoxes: [],
       calibrations: {},
       currentCalibKey: "",
-      boxDrag: null
+      boxDrag: null,
+      drawCalibByDefault: false,
+      abnormalHotkey: "."
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1482,6 +1594,11 @@ HTML_PAGE = r"""<!doctype html>
 
     function allDone() {
       return app.categories.length > 0 && app.categories.every(categoryDone);
+    }
+
+    function categoryHasUnprocessedAbnormal(category) {
+      if (!category) return false;
+      return category.images.some(it => (it.auditStatus === 2 || it.auditStatus === 3) && !it.abnormal_type);
     }
 
     function firstUnmarkedIndex(category) {
@@ -1612,6 +1729,8 @@ HTML_PAGE = r"""<!doctype html>
       if (refPanelWidth >= 80) {
         document.documentElement.style.setProperty("--ref-width", refPanelWidth + "px");
       }
+      app.drawCalibByDefault = state.drawCalibByDefault === true;
+      app.abnormalHotkey = String(state.abnormalHotkey || ".");
       app.defaultWrongKeywords = Array.isArray(state.defaultWrongKeywords) ? state.defaultWrongKeywords : [];
       app.defaultProblemKeywords = Array.isArray(state.defaultProblemKeywords) ? state.defaultProblemKeywords : [];
       app.showAutoClick = state.showAutoClick === true;
@@ -1658,8 +1777,10 @@ HTML_PAGE = r"""<!doctype html>
     function renderTopStats() {
       $("topStats").innerHTML = app.categories.map((category, index) => {
         const done = category.images.filter(item => item.auditStatus !== 0).length;
+        const hasAbn = categoryHasUnprocessedAbnormal(category);
+        const star = hasAbn ? `<span style="color:#f2bf67; font-weight:bold; margin-left:2px;">*</span>` : "";
         return `<button type="button" data-category-index="${index}" class="stat-chip ${categoryDone(category) ? "done" : ""} ${index === app.categoryIndex ? "active" : ""}">
-          <strong>${escapeHtml(category.algoType)}</strong><span>${done}/${category.images.length}</span>
+          <strong>${escapeHtml(category.algoType)}${star}</strong><span>${done}/${category.images.length}</span>
         </button>`;
       }).join("");
       // === patch: scroll-current-into-center ===
@@ -1704,7 +1825,9 @@ HTML_PAGE = r"""<!doctype html>
       app.categories.forEach((category, index) => {
         const option = document.createElement("option");
         option.value = index;
-        option.textContent = `${category.algoType} (${category.images.filter(item => item.auditStatus !== 0).length}/${category.images.length})`;
+        const hasAbn = categoryHasUnprocessedAbnormal(category);
+        const star = hasAbn ? " *" : "";
+        option.textContent = `${category.algoType}${star} (${category.images.filter(item => item.auditStatus !== 0).length}/${category.images.length})`;
         option.style.color = categoryDone(category) ? "#57d38c" : "#eef3f8";
         select.appendChild(option);
       });
@@ -1780,6 +1903,8 @@ HTML_PAGE = r"""<!doctype html>
       $("problemMarkedButton").disabled = app.saving || problemMarked.total === 0;
       $("problemMarkedButton").textContent = `跳到问题图片:${problemMarked.display}/${problemMarked.total}`;
       $("sameRecognitionUnmarkedButton").hidden = sameRecognitionIndex < 0;
+      const hasUnmarkedAbnormal = findNextAbnormal() !== null;
+      $("abnormalJumpButton").hidden = !categoryHasUnprocessedAbnormal(category);
       $("sameRecognitionUnmarkedButton").disabled = app.saving || sameRecognitionIndex < 0;
       $("sameRecognitionMarkButton").hidden = !app.showMarkSameRecognition || remaining === 0;
       $("sameRecognitionMarkSelect").hidden = !app.showMarkSameRecognition || remaining === 0;
@@ -1808,7 +1933,7 @@ HTML_PAGE = r"""<!doctype html>
         : `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
       
       const btn = $("toggleCalibButton");
-      if (btn && btn.dataset.mode === "calib" && !useInfer) {
+      if (btn && !btn.hidden && btn.dataset.mode === "calib") {
          baseSrc = `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
       }
       image.src = `${baseSrc}?t=${Date.now()}`;
@@ -1816,6 +1941,8 @@ HTML_PAGE = r"""<!doctype html>
       image.hidden = false;
       $("emptyImage").hidden = true;
       const vk = viewKey(category, item);
+      lastAbnormalKeyTime = 0; // 切图时重置连击状态，避免跨图累加
+      abnormalKeySequence = -1;
       app.calibrations = app.calibrations || {};
       if (app.currentCalibKey !== vk) {
           app.currentCalibKey = vk;
@@ -1881,13 +2008,22 @@ HTML_PAGE = r"""<!doctype html>
         const vk = `${currentCategory()?.algoType}/${item.imageName}`;
         if (btn.dataset.vk !== vk) {
           btn.dataset.vk = vk;
-          btn.dataset.mode = "raw";
-          btn.textContent = "绘制标定框";
+          btn.dataset.mode = app.drawCalibByDefault ? "calib" : "raw";
+          btn.textContent = app.drawCalibByDefault ? "恢复原图" : "绘制标定框";
         }
       } else {
         btn.hidden = true;
       }
       
+      const abnormalGroup = $("abnormalGroup");
+      if (abnormalGroup) {
+        abnormalGroup.hidden = (item.auditStatus !== 2 && item.auditStatus !== 3);
+        const abnormalBtns = abnormalGroup.querySelectorAll(".abnormal-btn");
+        abnormalBtns.forEach(btn => {
+          btn.classList.toggle("active", btn.dataset.type === item.abnormal_type);
+        });
+      }
+
       if (item.detail_warn_no_res) {
         warn.hidden = false;
         warn.textContent = "[WARN:未检测推理框！]";
@@ -1899,6 +2035,82 @@ HTML_PAGE = r"""<!doctype html>
       }
     }
     
+    async function applyAbnormalState(newType) {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      
+      // 乐观更新前端界面
+      item.abnormal_type = newType;
+      render();
+
+      app.saving = true;
+      try {
+        const resp = await fetch("/api/mark-abnormal", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({algoType: category.algoType, index: app.imageIndex, abnormalType: newType})
+        });
+        if (!resp.ok) throw new Error("保存失败");
+        const state = await resp.json();
+        app.saving = false;
+        applyState(state);
+      } catch (e) {
+        app.saving = false;
+        showNotice(e.message, true);
+        render(); // 失败回滚
+      }
+    }
+
+    document.querySelectorAll(".abnormal-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const item = currentItem();
+        if (!item) return;
+        const type = btn.dataset.type;
+        const newType = item.abnormal_type === type ? "" : type;
+        applyAbnormalState(newType);
+      });
+    });
+
+    function findNextAbnormal() {
+      const cat = currentCategory();
+      if (!cat) return null;
+      const len = cat.images.length;
+      if (!len) return null;
+      const start = app.imageIndex + 1;
+      
+      for (let i = 0; i < len; i++) {
+        const idx = (start + i) % len;
+        const it = cat.images[idx];
+        if ((it.auditStatus === 2 || it.auditStatus === 3) && !it.abnormal_type) {
+          return { cIdx: app.categoryIndex, iIdx: idx };
+        }
+      }
+      return null;
+    }
+
+    function findGlobalUnprocessedAbnormal() {
+      for (let cIdx = 0; cIdx < app.categories.length; cIdx++) {
+        const cat = app.categories[cIdx];
+        for (let iIdx = 0; iIdx < cat.images.length; iIdx++) {
+          const it = cat.images[iIdx];
+          if ((it.auditStatus === 2 || it.auditStatus === 3) && !it.abnormal_type) {
+            return { cIdx, iIdx };
+          }
+        }
+      }
+      return null;
+    }
+
+    $("abnormalJumpButton").addEventListener("click", () => {
+      const target = findNextAbnormal();
+      if (target) {
+        goTo(target.cIdx, target.iIdx).catch(e => showNotice(e.message, true));
+      } else {
+        showNotice("当前类别已无未处理的异常点位");
+      }
+    });
+
     $("toggleCalibButton").addEventListener("click", () => {
       const btn = $("toggleCalibButton");
       const image = $("mainImage");
@@ -2231,8 +2443,26 @@ HTML_PAGE = r"""<!doctype html>
       }
     }
 
+    let lastExportWarnTime = 0;
     async function exportPackage() {
       if (!allDone()) return;
+      
+      const missing = findGlobalUnprocessedAbnormal();
+      if (missing) {
+        const now = Date.now();
+        const diff = now - lastExportWarnTime;
+        if (diff < 3000) {
+          return; // 3秒内冷却防误触
+        } else if (diff < 15000) {
+          // 15秒内二次点击，视为确认，直接向下执行
+        } else {
+          // 首次点击或超时15秒，弹出提示并记录时间
+          lastExportWarnTime = now;
+          showNotice("[WARN:存在异常点位]", true);
+          return;
+        }
+      }
+
       const button = $("exportButton");
       button.disabled = true;
       button.textContent = "导出中...";
@@ -2529,9 +2759,44 @@ HTML_PAGE = r"""<!doctype html>
         viewport.style.cursor = "grab";
       });
     })();
+    let lastAbnormalKeyTime = 0;
+    let abnormalKeySequence = -1;
+
     document.addEventListener("keydown", event => {
       const tagName = event.target?.tagName;
       if (tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA" || app.saving) return;
+
+      // 异常快捷键处理
+      if (app.abnormalHotkey && event.key === app.abnormalHotkey) {
+        event.preventDefault();
+        const item = currentItem();
+        if (!item || (item.auditStatus !== 2 && item.auditStatus !== 3)) {
+          return; // 仅异常点位有效
+        }
+
+        const now = Date.now();
+        const diff = now - lastAbnormalKeyTime;
+        lastAbnormalKeyTime = now;
+
+        const types = ["偏移", "模糊", "遮掩"];
+        const currentType = item.abnormal_type || "";
+        let currentSeq = types.indexOf(currentType);
+        
+        let targetType = "";
+        if (diff < 300) {
+          targetType = ""; // 极速双击清除
+        } else {
+          if (currentSeq === -1) {
+             targetType = types[0]; // 无状态时首次按下给偏移
+          } else {
+             targetType = types[(currentSeq + 1) % 3]; // 循环切换
+          }
+        }
+        
+        applyAbnormalState(targetType);
+        return;
+      }
+      
       if (event.key === (app.webHotkeys.prev_category || "4")) {
         event.preventDefault();
         if (app.autoClickEnabled) scheduleAutoClickTimer();
@@ -3813,6 +4078,12 @@ def load_point_name_end_config(config_path: Path) -> tuple[bool, int, str]:
     return end_open, end_characters, end_color
 
 
+# === patch-draw-calib-default ===
+def load_draw_calib_by_default(config_path: Path) -> bool:
+    return load_yaml_bool(config_path, "Draw_a_calibration_box_in_OpenCV", False)
+# === /patch-draw-calib-default ===
+
+
 def load_default_zoom(config_path: Path) -> float:
     if not config_path.exists():
         return 1.0
@@ -4805,6 +5076,8 @@ def selected_filename_for_item(item: dict[str, Any], original_name: str) -> str:
     fallback = Path(original_name).stem
     parts = [part for part in (recognition, point_name or point_code) if part]
     stem = sanitize_stem("-".join(parts), fallback)
+    # 去除对 Excel/WPS 超链接有影响的特殊字符
+    stem = stem.replace("#", "").replace("%", "").replace("&", "").replace("?", "")
     return f"{stem}{suffix}"
 
 
@@ -4920,8 +5193,13 @@ def prepare_accuracy_for_export(
             stat["imagesData"] = [
                 item
                 for item in images
-                if status_value(item.get("auditStatus")) in (1, 2)
+                if status_value(item.get("auditStatus")) in (1, 2) or item.get("abnormal_type")
             ]
+        
+        # 清理异常状态标记字段
+        for item in stat.get("imagesData", []):
+            if isinstance(item, dict):
+                item.pop("abnormal_type", None)
     return exported
 
 
@@ -5015,6 +5293,7 @@ def export_reviewed_package(
     source_accuracy_root: Path | None = None,
     source_image_root: Path | None = None,
     metadata: dict[str, str] | None = None,
+    detail_records: dict[str, dict[str, Any]] | None = None,
 ) -> Path:
     timestamp = datetime.now().replace(microsecond=0)
     stamp = timestamp.strftime("%Y%m%d%H%M%S")
@@ -5073,6 +5352,46 @@ def export_reviewed_package(
             logging.warning("image.json metadata 注入失败: %s (%s)", image_json_path, exc)
 
     image_tree = image_root / "image"
+    # === patch-render-offset-cover ===
+    if detail_records:
+        import cv2
+        import numpy as np
+        from PIL import Image
+        for stat in exported_accuracy.get("data", {}).get("statistic", []):
+            algo_type = str(stat.get("algoType") or "").strip()
+            for item in stat.get("imagesData", []):
+                if isinstance(item, dict) and item.get("abnormal_type") == "偏移":
+                    image_name = str(item.get("imageName") or "").strip()
+                    if not image_name:
+                        continue
+                    target_img = image_tree / algo_type / image_name
+                    if not target_img.is_file():
+                        continue
+                    
+                    record = None
+                    key = f"{algo_type}|{image_name}"
+                    if key in detail_records:
+                        record = detail_records[key]
+                    else:
+                        for k, v in detail_records.items():
+                            if isinstance(v, dict) and v.get("algo_type") == algo_type and Path(str(v.get("image_url"))).name == image_name:
+                                record = v
+                                break
+                    if record:
+                        pts = _detail_raw_points(record, algo_type)
+                        if pts:
+                            try:
+                                pil_img = Image.open(target_img).convert('RGB')
+                                cv_img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+                                polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
+                                cv2.polylines(cv_img, [polygon], isClosed=True, color=(255, 150, 200), thickness=2)
+                                is_success, im_buf_arr = cv2.imencode(target_img.suffix, cv_img)
+                                if is_success:
+                                    im_buf_arr.tofile(str(target_img))
+                            except Exception as exc:
+                                logging.warning("覆盖偏移图片失败: %s (%s)", target_img, exc)
+    # === /patch-render-offset-cover ===
+    
     validate_reviewed_package(exported_accuracy, image_tree)
 
     rebuilt_accuracy = output_dir / accuracy_zip.name
@@ -5184,6 +5503,9 @@ class ReviewSessionOptions:
     direct_errors: list[str] | None = None
     trueno_inference_mode: str = "local"
     ref_panel_width: int = 120
+    draw_calib_by_default: bool = False
+    abnormal_hotkey: str = "."
+    auto_offset_threshold: float = 0.0
 
     def session_kwargs(self) -> dict[str, Any]:
         return {
@@ -5223,6 +5545,9 @@ class ReviewSessionOptions:
             "direct_errors": self.direct_errors,
             "trueno_inference_mode": self.trueno_inference_mode,
             "ref_panel_width": self.ref_panel_width,
+            "draw_calib_by_default": self.draw_calib_by_default,
+            "abnormal_hotkey": self.abnormal_hotkey,
+            "auto_offset_threshold": self.auto_offset_threshold,
         }
 
 
@@ -5274,6 +5599,9 @@ class ReviewSession:
         direct_errors: list[str] | None = None,
         trueno_inference_mode: str = "local",
         ref_panel_width: int = 120,
+        draw_calib_by_default: bool = False,
+        abnormal_hotkey: str = ".",
+        auto_offset_threshold: float = 0.0,
     ) -> None:
         self.input_package = input_package
         self.source_package = Path(source_package) if source_package is not None else None
@@ -5285,6 +5613,9 @@ class ReviewSession:
         self.direct_errors = direct_errors or []
         self.trueno_inference_mode = trueno_inference_mode
         self.ref_panel_width = ref_panel_width
+        self.draw_calib_by_default = draw_calib_by_default
+        self.abnormal_hotkey = abnormal_hotkey
+        self.auto_offset_threshold = auto_offset_threshold
         self.output_root = output_root
         self.config_path = config_path
         self.save_problem_images = save_problem_images
@@ -5384,6 +5715,7 @@ class ReviewSession:
         restored_state = self._restore_state()
         self._apply_review_sorting(preserve_position=restored_state)
         self._apply_direct_execution()
+        self._apply_auto_abnormal()
         if self.annotation_db:
             skip_statuses = (2, 3) if self.recheck_wrong_and_problem else ()
             applied = self.annotation_db.apply_to_accuracy(
@@ -5775,6 +6107,23 @@ class ReviewSession:
             return self.state()
 
 
+    def _apply_auto_abnormal(self) -> None:
+        if self.auto_offset_threshold <= 0:
+            return
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            if not isinstance(stat, dict):
+                continue
+            algo_type = str(stat.get("algoType") or "").strip()
+            for item in stat.get("imagesData", []):
+                if not isinstance(item, dict):
+                    continue
+                if status_value(item.get("auditStatus")) in (2, 3) and not item.get("abnormal_type"):
+                    record = self._lookup_detail_record(algo_type, str(item.get("imageName") or ""))
+                    if record:
+                        iou, _, _ = _detail_iou_for_record(record, algo_type)
+                        if iou < self.auto_offset_threshold:
+                            item["abnormal_type"] = "偏移"
+
     def _apply_direct_execution(self) -> None:
         """在应用历史标注之前，强制将命中后门规则的 recognition 设为已确认状态。"""
         for stat in self.accuracy.get("data", {}).get("statistic", []):
@@ -5960,7 +6309,36 @@ class ReviewSession:
         if missing:
             target_path.write_bytes(load_missing_image_bytes())
         else:
-            shutil.copy2(source_image, target_path)
+            if item.get("abnormal_type") == "偏移":
+                record = self._lookup_detail_record(algo_type, image_name)
+                pts = _detail_raw_points(record, algo_type) if record else None
+                if pts:
+                    import cv2
+                    import numpy as np
+                    from PIL import Image
+                    img = None
+                    try:
+                        # 通过 PIL 读取解决 cv2.imread 不支持中文路径的问题
+                        pil_img = Image.open(source_image).convert('RGB')
+                        img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+                    except Exception:
+                        pass
+                        
+                    if img is not None:
+                        polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
+                        cv2.polylines(img, [polygon], isClosed=True, color=(255, 150, 200), thickness=2)
+                        # 通过 imencode + tofile 解决 cv2.imwrite 不支持中文路径的问题
+                        is_success, im_buf_arr = cv2.imencode(target_path.suffix, img)
+                        if is_success:
+                            im_buf_arr.tofile(str(target_path))
+                        else:
+                            shutil.copy2(source_image, target_path)
+                    else:
+                        shutil.copy2(source_image, target_path)
+                else:
+                    shutil.copy2(source_image, target_path)
+            else:
+                shutil.copy2(source_image, target_path)
         self.backed_up_images.add(key)
         logging.info("m 模式备份问题图片: %s -> %s", source_image, target_path)
         return final_name
@@ -6071,16 +6449,39 @@ class ReviewSession:
 
         # === patch: point-accuracy-in-checklist ===
         # 点位准确率 = 算法正常数量 / 总点位
-        # 算法正常 = 总点位 - 问题图片(auditStatus=3) - 算法不准(auditStatus=2)
-        problem_point_count = sum(
-            1 for item in all_items if status_value(item.get("auditStatus")) == 3
-        )
-        inaccurate_point_count = sum(
-            1 for item in all_items if status_value(item.get("auditStatus")) == 2
-        )
-        normal_point_count = max(
-            0, total_count - problem_point_count - inaccurate_point_count
-        )
+        # 算法正常 = 总点位 - 偏移/模糊/遮掩/算法不准
+        offset_count = 0
+        blur_count = 0
+        cover_count = 0
+        inacc_stat_count = 0
+
+        for item in all_items:
+            status = status_value(item.get("auditStatus"))
+            abn = str(item.get("abnormal_type") or "").strip()
+            if status == 1:
+                item.pop("abnormal_type", None)
+            elif status in (2, 3):
+                if status == 2:
+                    inacc_stat_count += 1
+                if abn == "偏移":
+                    offset_count += 1
+                elif abn == "模糊":
+                    blur_count += 1
+                elif abn == "遮掩":
+                    cover_count += 1
+                    
+        normal_point_count = max(0, total_count - offset_count - blur_count - cover_count - inacc_stat_count)
+        valid_total = normal_point_count + offset_count + blur_count + cover_count + inacc_stat_count
+        
+        def pct(val):
+            return f"{val * 100 / valid_total:.1f}%" if valid_total else "0.0%"
+            
+        s1 = pct(normal_point_count)
+        s2 = pct(offset_count)
+        s3 = pct(blur_count)
+        s4 = pct(cover_count)
+        s5 = pct(inacc_stat_count)
+
         normal_accuracy_rate = (
             normal_point_count * 100 / total_count if total_count else 0.0
         )
@@ -6197,16 +6598,28 @@ class ReviewSession:
                     record["imagePath"] = image_path
                     record["imageLabel"] = image_name
 
-                record["situation"] = {
-                    1: "算法正常",
-                    2: "算法不准",
-                    3: "问题图片",
-                }.get(audit_status, "未标注")
-                record["solution"] = resolve_solution(
-                    self.solution_rules,
-                    record["situation"],
-                    record["recognition"],
-                )
+                abn = str(item.get("abnormal_type") or "")
+                if abn:
+                    record["situation"] = abn
+                else:
+                    record["situation"] = {
+                        1: "算法正常",
+                        2: "算法不准",
+                        3: "问题图片",
+                    }.get(audit_status, "未标注")
+                    
+                if abn == "偏移":
+                    record["solution"] = "1.确定预置位标定是否正常（存在偏移） 2.确保标定无问题的前提下，预置位重新识别"
+                elif abn == "模糊":
+                    record["solution"] = "1.图片存在模糊等影响识别因素 2.轻度模糊可以尝试重新采集，解决稍微模糊时的识别准确率，但是最好直接解决模糊问题，避免偶发性无法捕获图像目标"
+                elif abn == "遮掩":
+                    record["solution"] = "1.遮掩或显示屏不显示又或黑白等图片内无识别对象性质问题，需要现场及时处理"
+                else:
+                    record["solution"] = resolve_solution(
+                        self.solution_rules,
+                        record["situation"],
+                        record["recognition"],
+                    )
                 record["responsible"] = resolve_responsible(
                     self.responsible_rules,
                     record["recognition"],
@@ -6288,10 +6701,29 @@ class ReviewSession:
 
         problem_count = len(problem_rows)
         inaccurate_count = len(inaccurate_rows)
-        summary = (
-            f"总点位{total_count}个，问题图片{problem_count}个，"
-            f"算法不准{inaccurate_count}个。"
-        )
+        
+        stats_parts = [f"总点位{total_count}个"]
+        pct_names = ["正常"]
+        pct_values = [s1]
+        if offset_count > 0:
+            stats_parts.append(f"偏移点位{offset_count}个")
+            pct_names.append("偏移")
+            pct_values.append(s2)
+        if blur_count > 0:
+            stats_parts.append(f"模糊点位{blur_count}个")
+            pct_names.append("模糊")
+            pct_values.append(s3)
+        if cover_count > 0:
+            stats_parts.append(f"遮掩点位{cover_count}个")
+            pct_names.append("遮掩")
+            pct_values.append(s4)
+        if inacc_stat_count > 0:
+            stats_parts.append(f"算法不准{inacc_stat_count}个")
+            pct_names.append("不准")
+            pct_values.append(s5)
+            
+        summary = ",".join(stats_parts) + ","
+        summary += "{" + ":".join(pct_names) + "} {" + ":".join(pct_values) + "}。"
         if self.show_algorithm_diff_in_report:
             added_algos, missing_algos = self._compute_algorithm_diff()
             diff_lines = []
@@ -6565,6 +6997,8 @@ class ReviewSession:
                 "exitAfterExport": self.exit_after_export,
                 "webHotkeys": self.web_hotkeys,
                 "refPanelWidth": self.ref_panel_width,
+                "drawCalibByDefault": self.draw_calib_by_default,
+                "abnormalHotkey": self.abnormal_hotkey,
             }
 
     def navigate(self, category_index: int, image_index: int) -> dict[str, Any]:
@@ -6592,6 +7026,8 @@ class ReviewSession:
                 if not isinstance(images, list) or index < 0 or index >= len(images):
                     raise IndexError(f"点位索引无效: {algo_type}/{index}")
                 images[index]["auditStatus"] = audit_status
+                if audit_status not in (2, 3):
+                    images[index].pop("abnormal_type", None)
                 calculate_statistics(stat)
                 matched_algo_type = algo_type
                 if audit_status in (2, 3):
@@ -6631,6 +7067,7 @@ class ReviewSession:
                 for item in images:
                     if isinstance(item, dict):
                         item["auditStatus"] = 1
+                        item.pop("abnormal_type", None)
                 calculate_statistics(stat)
                 matched_algo_type = algo_type
                 break
@@ -6673,6 +7110,8 @@ class ReviewSession:
                     if str(item.get("recognition") or "") != recognition:
                         continue
                     item["auditStatus"] = audit_status
+                    if audit_status not in (2, 3):
+                        item.pop("abnormal_type", None)
                     marked += 1
                     if audit_status in (2, 3):
                         self._ensure_problem_image_record(algo_type, item, audit_status)
@@ -6762,6 +7201,26 @@ class ReviewSession:
                 if not isinstance(images, list) or index < 0 or index >= len(images):
                     raise IndexError(f"点位索引无效: {algo_type}/{index}")
                 images[index]["recognition"] = new_recognition
+                break
+            self._persist_state()
+            return self.state()
+
+    def mark_abnormal(self, algo_type: str, index: int, abnormal_type: str) -> dict[str, Any]:
+        with self.lock:
+            categories = self.accuracy.get("data", {}).get("statistic")
+            if not isinstance(categories, list):
+                raise ValueError("accuracy.json 缺少 data.statistic 数组")
+            for stat in categories:
+                if not isinstance(stat, dict) or str(stat.get("algoType") or "") != algo_type:
+                    continue
+                images = stat.get("imagesData")
+                if not isinstance(images, list) or index < 0 or index >= len(images):
+                    raise IndexError(f"点位索引无效: {algo_type}/{index}")
+                
+                if abnormal_type:
+                    images[index]["abnormal_type"] = abnormal_type
+                else:
+                    images[index].pop("abnormal_type", None)
                 break
             self._persist_state()
             return self.state()
@@ -6857,6 +7316,7 @@ class ReviewSession:
                 source_accuracy_root=self.accuracy_root,
                 source_image_root=self.image_root,
                 metadata=dict(self.metadata),
+                detail_records=self.detail_records,
             )
             
             workbook_path = self._write_problem_images_workbook()
@@ -7338,6 +7798,16 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 )
                 self.send_json(result)
                 return
+            if parsed.path == "/api/mark-abnormal":
+                if session is None:
+                    raise ValueError("尚未导入离线包")
+                result = session.mark_abnormal(
+                    str(payload.get("algoType") or ""),
+                    int(payload.get("index")),
+                    str(payload.get("abnormalType") or ""),
+                )
+                self.send_json(result)
+                return
             if parsed.path == "/api/export":
                 output = self.server.workspace.export()
                 self.send_json({"package": str(output.package), "checklist": str(output.checklist)})
@@ -7560,6 +8030,9 @@ def run_interactive_mode(
     ref_panel_width = load_authority_ref_panel_width(
         Path(__file__).resolve().parent
     )
+    draw_calib_by_default = load_draw_calib_by_default(config_path)
+    abnormal_hotkey = load_authority_abnormal_hotkey(Path(__file__).resolve().parent)
+    auto_offset_threshold = load_authority_auto_offset_threshold(Path(__file__).resolve().parent)
     raise_process_priority()
     if state_dir is not None and review_snapshot_enabled:
         try:
@@ -7599,6 +8072,9 @@ def run_interactive_mode(
         direct_errors=direct_errors,
         trueno_inference_mode=trueno_inference_mode,
         ref_panel_width=ref_panel_width,
+        draw_calib_by_default=draw_calib_by_default,
+        abnormal_hotkey=abnormal_hotkey,
+        auto_offset_threshold=auto_offset_threshold,
         recognition_red_keywords=recognition_red_keywords,
         point_name_red_keywords=point_name_red_keywords,
         point_name_end_open=point_name_end_open,
