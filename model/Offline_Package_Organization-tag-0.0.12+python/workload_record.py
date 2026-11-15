@@ -504,6 +504,16 @@ def main() -> int:
     record_file.parent.mkdir(parents=True, exist_ok=True)
     wb.save(record_file)
     logging.info("记录已保存: %s（sheet=%s）", record_file, week_key)
+    
+    # 清理用完的隐藏临时图片目录
+    if output_dir:
+        tmp_img_dir = Path(output_dir) / ".workload_images"
+        if tmp_img_dir.is_dir():
+            try:
+                shutil.rmtree(tmp_img_dir, ignore_errors=True)
+            except Exception as exc:
+                logging.warning("清理临时图片目录失败: %s (%s)", tmp_img_dir, exc)
+                
     return 0
 
 

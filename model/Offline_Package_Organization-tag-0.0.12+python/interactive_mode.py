@@ -3790,6 +3790,21 @@ def render_export_page(files: ExportedFiles) -> str:
     checklist_name = html.escape(files.checklist.name)
     package_size = html.escape(format_file_size(files.package))
     checklist_size = html.escape(format_file_size(files.checklist))
+    
+    orig_html = ""
+    if files.orig_images_zip and files.orig_images_zip.is_file():
+        o_name = html.escape(files.orig_images_zip.name)
+        o_size = html.escape(format_file_size(files.orig_images_zip))
+        orig_html = f'''
+        <div class="file-row">
+          <div>
+            <div class="file-name">{o_name}</div>
+            <div class="file-size">{o_size}</div>
+          </div>
+          <a class="download" href="/download/orig_images">下载辅助原图包</a>
+        </div>
+        '''
+
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -3905,6 +3920,7 @@ def render_export_page(files: ExportedFiles) -> str:
           </div>
           <a class="download" href="/download/checklist">下载清单</a>
         </div>
+        {orig_html}
       </div>
     </section>
   </main>
@@ -5555,6 +5571,7 @@ class ReviewSessionOptions:
 class ExportedFiles:
     package: Path
     checklist: Path
+    orig_images_zip: Path | None = None
 
 
 class ReviewSession:
@@ -5649,7 +5666,9 @@ class ReviewSession:
             if state_dir is not None
             else (self.output_root / SESSION_STATE_DIRNAME)
         )
-        self.backup_dir = nonconflicting_path(self.output_root / f"{datetime.now():%m%d}-images-{attachment_output_stem(self.input_package)}")
+        # 改为存放在临时目录，避免在 output_root 生成文件夹，程序结束会自动清理
+        # 改为存放在输出目录的隐藏文件夹，供后续 workload_record 使用，用完即删
+        self.backup_dir = self.output_root / ".workload_images"
         self.outer_root = temp_root / "outer"
         self.accuracy_root = temp_root / "accuracy"
         self.image_root = temp_root / "image_result"
@@ -5667,11 +5686,12 @@ class ReviewSession:
         )
         self.detail_zip = find_detail_zip(self.outer_root)
         self.detail_records: dict[str, dict[str, Any]] = {}
+        self.detail_root: Path | None = None
         if self.detail_zip is not None:
-            detail_root = temp_root / "detail"
-            safe_extract(self.detail_zip, detail_root)
+            self.detail_root = temp_root / "detail"
+            safe_extract(self.detail_zip, self.detail_root)
             try:
-                detail_path = find_single_file(detail_root, "detail.json")
+                detail_path = find_single_file(self.detail_root, "detail.json")
                 detail_doc = load_json(detail_path)
                 raw_records = detail_doc.get("records") if isinstance(detail_doc, dict) else None
                 if isinstance(raw_records, dict):
@@ -7301,6 +7321,93 @@ class ReviewSession:
             else:
                 raise ValueError("推理引擎未生成输出图片")
 
+    def _copy_unmarked_error_orig_images(self, output_dir: Path) -> None:
+        """将未标记异常状态的错误/问题点位的原始采集图提取到 orig_images。"""
+        if not self.detail_root or not self.detail_root.is_dir():
+            return
+        orig_root = self.detail_root / "orig_images"
+        if not orig_root.is_dir():
+            return
+
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            algo_type = str(stat.get("algoType") or "").strip()
+            for item in stat.get("imagesData", []):
+                if not isinstance(item, dict):
+                    continue
+                status = status_value(item.get("auditStatus"))
+                abn = str(item.get("abnormal_type") or "").strip()
+                
+                # 判定为错/问题图片，且没有指定偏移/模糊/遮掩
+                if status in (2, 3) and not abn:
+                    image_name = str(item.get("imageName") or "").strip()
+                    if not image_name:
+                        continue
+                    src = orig_root / algo_type / image_name
+                    if not src.is_file():
+                        logging.warning("导出辅助原图缺失: %s", src)
+                        continue
+                    dest_dir = output_dir / "orig_images" / algo_type
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / image_name
+                    try:
+                        shutil.copy2(src, dest)
+                    except Exception as exc:
+                        logging.warning("复制辅助原图失败: %s -> %s (%s)", src, dest, exc)
+
+    def _zip_unmarked_error_orig_images(self, output_dir: Path) -> Path | None:
+        """将未标记异常状态的错误/问题点位的原始采集图提取并压缩成 zip。"""
+        if not getattr(self, "detail_root", None) or not self.detail_root.is_dir():
+            return None
+        orig_root = self.detail_root / "orig_images"
+        if not orig_root.is_dir():
+            return None
+
+        has_files = False
+        temp_orig_dir = output_dir / "orig_images_temp"
+        
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            algo_type = str(stat.get("algoType") or "").strip()
+            for item in stat.get("imagesData", []):
+                if not isinstance(item, dict):
+                    continue
+                status = status_value(item.get("auditStatus"))
+                abn = str(item.get("abnormal_type") or "").strip()
+                
+                # 判定为错/问题图片，且没有指定偏移/模糊/遮掩
+                if status in (2, 3) and not abn:
+                    image_name = str(item.get("imageName") or "").strip()
+                    if not image_name:
+                        continue
+                    src = orig_root / algo_type / image_name
+                    if not src.is_file():
+                        logging.warning("导出辅助原图缺失: %s", src)
+                        continue
+                    dest_dir = temp_orig_dir / algo_type
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / image_name
+                    try:
+                        shutil.copy2(src, dest)
+                        has_files = True
+                    except Exception as exc:
+                        logging.warning("复制辅助原图失败: %s -> %s (%s)", src, dest, exc)
+        
+        if not has_files:
+            if temp_orig_dir.is_dir():
+                shutil.rmtree(temp_orig_dir, ignore_errors=True)
+            return None
+
+        out_name = self.input_package.stem.replace("未审核", "")
+        zip_path = output_dir / f"orig_images-{out_name}.zip"
+        
+        import zipfile
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for path in sorted(temp_orig_dir.rglob("*")):
+                if path.is_file():
+                    zf.write(path, path.relative_to(temp_orig_dir).as_posix())
+                    
+        shutil.rmtree(temp_orig_dir, ignore_errors=True)
+        return zip_path
+
     def export(self) -> ExportedFiles:
         with self.lock:
             if not all_marked(self.accuracy):
@@ -7319,14 +7426,21 @@ class ReviewSession:
                 detail_records=self.detail_records,
             )
             
+            # 生成辅助原图文件夹
+            self._copy_unmarked_error_orig_images(self.exported.parent)
+            
+            # 生成辅助原图压缩包
+            orig_images_zip = self._zip_unmarked_error_orig_images(self.exported.parent)
+            
             workbook_path = self._write_problem_images_workbook()
             self.exported_checklist = workbook_path
-            self._write_newkeywords_report(report_path=workbook_path.with_suffix(".txt"))
+            
             try:
                 self.state_path.unlink(missing_ok=True)
             except Exception:
                 logging.warning("m 模式导出后清理快照失败: %s", self.state_path)
-            return ExportedFiles(package=self.exported, checklist=workbook_path)
+                
+            return ExportedFiles(package=self.exported, checklist=workbook_path, orig_images_zip=orig_images_zip)
 
 
 class ReviewWorkspace:
@@ -7411,6 +7525,7 @@ class ReviewWorkspace:
                 payload["exported"] = {
                     "package": str(self.exported.package),
                     "checklist": str(self.exported.checklist),
+                    "orig_images_zip": str(self.exported.orig_images_zip) if self.exported.orig_images_zip else None,
                 }
             return payload
 
@@ -7499,6 +7614,10 @@ class ReviewWorkspace:
                 return self.exported.package
             if kind == "checklist":
                 return self.exported.checklist
+            if kind == "orig_images":
+                if not self.exported.orig_images_zip or not self.exported.orig_images_zip.is_file():
+                    raise ValueError("无辅助原图包")
+                return self.exported.orig_images_zip
             raise ValueError(f"未知下载类型: {kind}")
 
 
@@ -7566,6 +7685,13 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/download/checklist":
             try:
                 path = self.server.workspace.download_path("checklist")
+                self.send_file(path, path.name)
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+        if parsed.path == "/download/orig_images":
+            try:
+                path = self.server.workspace.download_path("orig_images")
                 self.send_file(path, path.name)
             except Exception as exc:
                 self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)

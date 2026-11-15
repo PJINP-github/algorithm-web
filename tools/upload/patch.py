@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """patch.py
-修复导出压缩包时，异常点位图片丢失、未正确覆盖及下载链接失效的问题。
+修复工作量记录文件图片丢失，改用隐藏临时目录并自动清理。
 """
 from __future__ import annotations
 
@@ -19,156 +19,42 @@ def find_root(start: Path) -> Path:
     raise RuntimeError(f"未找到项目根（需含 Cargo.toml 和 model/）: {start}")
 
 ROOT = find_root(Path(__file__).resolve().parent)
-INTERACTIVE = ROOT / "model" / "Offline_Package_Organization-tag-0.0.12+python" / "interactive_mode.py"
+MODEL_DIR = ROOT / "model" / "Offline_Package_Organization-tag-0.0.12+python"
+INTERACTIVE = MODEL_DIR / "interactive_mode.py"
+WORKLOAD_RECORD = MODEL_DIR / "workload_record.py"
 BACKUP_DIR = ROOT / "tools" / "upload" / f".backup-all-{datetime.now():%Y%m%d-%H%M%S}"
 
 INTERACTIVE_PATCHES: list[tuple[str, str, str]] = [
-    # 1) 修复文件名超链接特殊字符
     (
-        "清理 selected_filename_for_item 中的 # 等特殊字符",
-        """def selected_filename_for_item(item: dict[str, Any], original_name: str) -> str:
-    suffix = Path(original_name).suffix.lower() or ".jpg"
-    recognition = str(item.get("recognition") or "").strip()
-    point_name = str(item.get("pointName") or "").strip()
-    point_code = str(item.get("pointCode") or "").strip()
-    fallback = Path(original_name).stem
-    parts = [part for part in (recognition, point_name or point_code) if part]
-    stem = sanitize_stem("-".join(parts), fallback)
-    return f"{stem}{suffix}"
+        "修改 backup_dir 为隐藏目录 .workload_images",
+        """        self.backup_dir = temp_root / "review_checklist_images"
 """,
-        """def selected_filename_for_item(item: dict[str, Any], original_name: str) -> str:
-    suffix = Path(original_name).suffix.lower() or ".jpg"
-    recognition = str(item.get("recognition") or "").strip()
-    point_name = str(item.get("pointName") or "").strip()
-    point_code = str(item.get("pointCode") or "").strip()
-    fallback = Path(original_name).stem
-    parts = [part for part in (recognition, point_name or point_code) if part]
-    stem = sanitize_stem("-".join(parts), fallback)
-    # 去除对 Excel/WPS 超链接有影响的特殊字符
-    stem = stem.replace("#", "").replace("%", "").replace("&", "").replace("?", "")
-    return f"{stem}{suffix}"
+        """        # 改为存放在输出目录的隐藏文件夹，供后续 workload_record 使用，用完即删
+        self.backup_dir = self.output_root / ".workload_images"
 """,
     ),
-    # 2) 强制保留带有异常状态的图片（即使 save_problem_images=n）
+]
+
+WORKLOAD_PATCHES: list[tuple[str, str, str]] = [
     (
-        "修改 prepare_accuracy_for_export 保留带有异常状态的图片",
-        """        if not save_problem_images:
-            images = stat.get("imagesData")
-            if not isinstance(images, list):
-                raise ValueError(f"imagesData 不是数组: {stat.get('algoType', '')}")
-            stat["imagesData"] = [
-                item
-                for item in images
-                if status_value(item.get("auditStatus")) in (1, 2)
-            ]
-        
-        # 清理异常状态标记字段
-        for item in stat.get("imagesData", []):
-            if isinstance(item, dict):
-                item.pop("abnormal_type", None)
+        "在 workload_record.py 运行结束后清理隐藏目录",
+        """    wb.save(record_file)
+    logging.info("记录已保存: %s（sheet=%s）", record_file, week_key)
+    return 0
 """,
-        """        if not save_problem_images:
-            images = stat.get("imagesData")
-            if not isinstance(images, list):
-                raise ValueError(f"imagesData 不是数组: {stat.get('algoType', '')}")
-            stat["imagesData"] = [
-                item
-                for item in images
-                if status_value(item.get("auditStatus")) in (1, 2) or item.get("abnormal_type")
-            ]
-        
-        # 清理异常状态标记字段
-        for item in stat.get("imagesData", []):
-            if isinstance(item, dict):
-                item.pop("abnormal_type", None)
-""",
-    ),
-    # 3) 为打包函数增加 detail_records 参数
-    (
-        "export_reviewed_package 增加 detail_records 参数",
-        """    metadata: dict[str, str] | None = None,
-) -> Path:
-    timestamp = datetime.now().replace(microsecond=0)
-""",
-        """    metadata: dict[str, str] | None = None,
-    detail_records: dict[str, dict[str, Any]] | None = None,
-) -> Path:
-    timestamp = datetime.now().replace(microsecond=0)
-""",
-    ),
-    # 4) 在写入压缩包前，用 OpenCV 渲染带标定框的图片（直接覆盖内存目录中的图）
-    (
-        "在 export_reviewed_package 中渲染并覆盖偏移图片",
-        """    image_tree = image_root / "image"
-    validate_reviewed_package(exported_accuracy, image_tree)
-""",
-        """    image_tree = image_root / "image"
-    # === patch-render-offset-cover ===
-    if detail_records:
-        import cv2
-        import numpy as np
-        from PIL import Image
-        for stat in exported_accuracy.get("data", {}).get("statistic", []):
-            algo_type = str(stat.get("algoType") or "").strip()
-            for item in stat.get("imagesData", []):
-                if isinstance(item, dict) and item.get("abnormal_type") == "偏移":
-                    image_name = str(item.get("imageName") or "").strip()
-                    if not image_name:
-                        continue
-                    target_img = image_tree / algo_type / image_name
-                    if not target_img.is_file():
-                        continue
-                    
-                    record = None
-                    key = f"{algo_type}|{image_name}"
-                    if key in detail_records:
-                        record = detail_records[key]
-                    else:
-                        for k, v in detail_records.items():
-                            if isinstance(v, dict) and v.get("algo_type") == algo_type and Path(str(v.get("image_url"))).name == image_name:
-                                record = v
-                                break
-                    if record:
-                        pts = _detail_raw_points(record, algo_type)
-                        if pts:
-                            try:
-                                pil_img = Image.open(target_img).convert('RGB')
-                                cv_img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
-                                polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
-                                cv2.polylines(cv_img, [polygon], isClosed=True, color=(255, 150, 200), thickness=2)
-                                is_success, im_buf_arr = cv2.imencode(target_img.suffix, cv_img)
-                                if is_success:
-                                    im_buf_arr.tofile(str(target_img))
-                            except Exception as exc:
-                                logging.warning("覆盖偏移图片失败: %s (%s)", target_img, exc)
-    # === /patch-render-offset-cover ===
+        """    wb.save(record_file)
+    logging.info("记录已保存: %s（sheet=%s）", record_file, week_key)
     
-    validate_reviewed_package(exported_accuracy, image_tree)
-""",
-    ),
-    # 5) 在调用时传入 detail_records
-    (
-        "ReviewSession.export 传入 detail_records",
-        """            self.exported = export_reviewed_package(
-                self.input_package,
-                self.output_root,
-                self.accuracy,
-                self.save_problem_images,
-                source_accuracy_root=self.accuracy_root,
-                source_image_root=self.image_root,
-                metadata=dict(self.metadata),
-            )
-""",
-        """            self.exported = export_reviewed_package(
-                self.input_package,
-                self.output_root,
-                self.accuracy,
-                self.save_problem_images,
-                source_accuracy_root=self.accuracy_root,
-                source_image_root=self.image_root,
-                metadata=dict(self.metadata),
-                detail_records=self.detail_records,
-            )
+    # 清理用完的隐藏临时图片目录
+    if output_dir:
+        tmp_img_dir = Path(output_dir) / ".workload_images"
+        if tmp_img_dir.is_dir():
+            try:
+                shutil.rmtree(tmp_img_dir, ignore_errors=True)
+            except Exception as exc:
+                logging.warning("清理临时图片目录失败: %s (%s)", tmp_img_dir, exc)
+                
+    return 0
 """,
     ),
 ]
@@ -234,25 +120,32 @@ def apply_patches(path: Path, patches: list[tuple[str, str, str]], dry_run: bool
     return applied, skipped, 0
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="修复导出包异常图片丢失与覆盖")
+    parser = argparse.ArgumentParser(description="修复工作量图片记录及清理")
     parser.add_argument("--dry-run", action="store_true", help="只检查匹配，不写文件")
     args = parser.parse_args()
     print(f"[ROOT] {ROOT}")
     print(f"[MODE] {'dry-run' if args.dry_run else 'execute'}")
     
-    applied, skipped, errors = apply_patches(INTERACTIVE, INTERACTIVE_PATCHES, args.dry_run)
+    targets = [
+        (INTERACTIVE, INTERACTIVE_PATCHES),
+        (WORKLOAD_RECORD, WORKLOAD_PATCHES),
+    ]
     
-    if errors > 0:
-        print(f"[ERROR] 共 {errors} 个补丁失败，未写入任何文件")
+    total_errors = 0
+    for path, patches in targets:
+        applied, skipped, errors = apply_patches(path, patches, args.dry_run)
+        total_errors += errors
+        print(f"[STAT] {path.name}: applied={applied} skipped={skipped} errors={errors}")
+        
+    if total_errors > 0:
+        print(f"[ERROR] 共 {total_errors} 个补丁失败，未写入任何文件")
         return 1
     if args.dry_run:
         print("[DRY-DONE] 所有 old 匹配通过")
     else:
-        if applied > 0:
+        if total_errors == 0:
             print(f"[BACKUP] {BACKUP_DIR}")
             print("[DONE] 补丁已写入")
-        else:
-            print("[DONE] 无需变更")
     return 0
 
 if __name__ == "__main__":
