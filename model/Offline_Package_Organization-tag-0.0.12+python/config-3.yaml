@@ -512,3 +512,31 @@ checklist_image_compress:
   # 附加：最大边长（像素），超过则先等比缩放；Excel 单元格仅按固定尺寸显示，1600 已足够
   max_side: 1600
 # === /patch-checklist-image-compress ===
+
+# === patch-checklist-chart ===
+# 算法统计子表的图表显示参数（堆叠直方图 / 饼图）。
+checklist_chart:
+  # 是否显示轴标签（算法类别/算法状态个数）与图标题（false=按需求隐藏中文字样）
+  show_labels: false
+  show_title: false
+  # 图例位置：inside_top_left图内左上 inside_top_right=图内右上 / outside=图外右侧 / none=不显示
+  legend_position: inside_top_left
+  # 堆叠图 X 轴排序：count=按记录总数从左到右递增 / accuracy=按准确率升序
+  sort_x_by: count
+  # 状态颜色自下而上由淡到鲜艳（准确淡、越往上的偏移/遮掩越鲜艳）
+  color_gradient: true
+  # 图例条目按状态总量从少到多排列
+  legend_sort_by_count: false
+  # 三维化显示效果：堆叠柱 3D / 饼图伪 3D
+  bar_3d: false
+  pie_3d: false
+  # 图片尺寸（宽, 高）
+  bar_figsize: [11, 6.5]
+  pie_figsize: [8.5, 6.5]
+  # 饼图/图例标签字号（放大以便阅读）
+  pie_labels_fontsize: 17
+  # 饼图标签是否按状态染色（准确/不准确等各用扇区颜色）
+  pie_labels_colored: true
+
+
+draw_calib_by_default: true

@@ -1885,7 +1885,7 @@ HTML_PAGE = r"""<!doctype html>
 
       $("pointName").innerHTML = renderPointName(item.pointName || "(未命名点位)");
       $("pointName").title = String(item.pointName || "");
-      $("recognitionText").innerHTML = renderRecognition(item.recognition ?? "-");
+      $("recognitionText").innerHTML = renderRecognition(item.recognition_display ?? item.recognition ?? "-");
       $("imageCounter").textContent = `${app.imageIndex + 1} / ${category.images.length}`;
       $("categoryCounter").textContent = `类别点位 ${category.completed}/${category.images.length}`;
       const remaining = category.images.length - category.completed;
@@ -3421,6 +3421,14 @@ HTML_PAGE = r"""<!doctype html>
       const state = ensureViewState();
       if (state) {
         applyViewState(state);
+        // 根据配置自动显示标定框（draw_calib_by_default=true 时无需点击按钮）
+        if (app.drawCalibByDefault && !app.boxCalibrateMode) {
+          app.boxCalibrateMode = true;
+          app.calibrateMode = false;
+          $("boxCalibrateToggle").classList.add("active");
+          const img = $("mainImage");
+          if (img) img.style.cursor = "crosshair";
+        }
         renderBoxOverlays();
         renderPointOverlays();
       }
@@ -4095,6 +4103,73 @@ def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
     return result
 
 
+def load_checklist_chart(config_path: Path) -> dict[str, object]:
+    """读取 checklist_chart 嵌套配置块（算法统计图表显示参数）。
+
+    返回 dict，含 show_labels / show_title / legend_position / sort_x_by /
+    color_gradient / legend_sort_by_count / bar_3d / pie_3d /
+    bar_figsize / pie_figsize / pie_labels_fontsize / pie_labels_colored；
+    配置缺失或解析失败时返回内置默认值。
+    """
+    defaults: dict[str, object] = {
+        "show_labels": False,
+        "show_title": False,
+        "legend_position": "inside_top_right",
+        "sort_x_by": "count",
+        "color_gradient": True,
+        "legend_sort_by_count": True,
+        "bar_3d": True,
+        "pie_3d": True,
+        "bar_figsize": (11.0, 6.5),
+        "pie_figsize": (8.5, 6.5),
+        "pie_labels_fontsize": 13,
+        "pie_labels_colored": True,
+    }
+    if not config_path.exists():
+        return defaults
+    section = "checklist_chart"
+    section_pattern = re.compile(rf"^\s*{re.escape(section)}\s*:\s*(.*?)\s*$", re.IGNORECASE)
+    item_pattern = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
+    inside = False
+    parsed: dict[str, str] = {}
+    for raw_line in config_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        if section_pattern.match(line):
+            inside = True
+            continue
+        if inside:
+            item_match = item_pattern.match(line)
+            if item_match:
+                parsed[item_match.group(1).lower()] = strip_yaml_scalar(item_match.group(2))
+            else:
+                inside = False
+    result = dict(defaults)
+    for key in ("show_labels", "show_title", "color_gradient", "legend_sort_by_count", "bar_3d", "pie_3d"):
+        if key in parsed:
+            result[key] = str(parsed[key]).strip().lower() in ("1", "true", "yes", "on")
+    if parsed.get("legend_position"):
+        result["legend_position"] = str(parsed["legend_position"]).strip().lower()
+    if parsed.get("sort_x_by"):
+        result["sort_x_by"] = str(parsed["sort_x_by"]).strip().lower()
+    for key in ("bar_figsize", "pie_figsize"):
+        if key in parsed:
+            try:
+                nums = str(parsed[key]).strip().strip("[]()").split(",")
+                result[key] = tuple(float(v.strip()) for v in nums if v.strip())
+            except (TypeError, ValueError):
+                pass
+    if "pie_labels_fontsize" in parsed:
+        try:
+            result["pie_labels_fontsize"] = max(6, int(float(parsed["pie_labels_fontsize"])))
+        except (TypeError, ValueError):
+            pass
+    if "pie_labels_colored" in parsed:
+        result["pie_labels_colored"] = str(parsed["pie_labels_colored"]).strip().lower() in ("1", "true", "yes", "on")
+    return result
+
+
 def load_yaml_list(config_path: Path, key: str, keep_empty: bool = False) -> list[str]:
     if not config_path.exists():
         return []
@@ -4304,12 +4379,26 @@ def resolve_solution(
     rules: list[tuple[str, str, str]],
     situation: str,
     recognition: str,
+    fuzzy: bool = False,
 ) -> str:
+    """匹配 Assess_the_situation（solution_rules）规则。
+
+    fuzzy=True 时 Result 改为模糊匹配：识别结果中存在规则字符串段即可命中；
+    否则保持精确相等匹配。
+    """
     situation = situation.strip()
     recognition = recognition.strip()
     for rule_situation, rule_recognition, solution in rules:
-        if rule_situation.strip() == situation and rule_recognition.strip() == recognition:
-            return solution
+        rule_situation = rule_situation.strip()
+        rule_recognition = rule_recognition.strip()
+        if rule_situation != situation:
+            continue
+        if fuzzy:
+            if rule_recognition and rule_recognition in recognition:
+                return solution
+        else:
+            if rule_recognition == recognition:
+                return solution
     if situation == "算法不准" and recognition == "未识别":
         return "算法涉入"
     return ""
@@ -5919,6 +6008,9 @@ class ReviewSession:
                 if not src.is_file():
                     continue
                 recognition = str(item.get("recognition") or "")
+                if self.detail_records:
+                    # 兼容 detail_*.zip：渲染 recognition 文字与 mode2“识别结果”列同一数据来源
+                    recognition = self._get_mode2_recognition(algo_type, image_name, recognition)
                 point_name = str(item.get("pointName") or item.get("pointCode") or "")
                 pending.append((algo_type, image_name, recognition, src, point_name))
         if not pending:
@@ -6073,6 +6165,27 @@ class ReviewSession:
                 item["detail_warn_bad"] = bool(warn_bad)
                 item["detail_warn_no_res"] = bool(warn_no_res)
                 item["has_calib"] = bool(_detail_raw_points(record, algo_type))
+
+    # === patch: detail-recognition-display ===
+    def _decorate_detail_recognition(self, categories: list[dict[str, Any]]) -> None:
+        """标定页 recognition 显示区：导入 detail_*.zip 时改用 detail.json 匹配内容。
+
+        数据来源与 mode2 清单“识别结果”列一致（_get_mode2_recognition）；
+        未导入 detail_*.zip 或点位无匹配记录时，回退到原 recognition。
+        """
+        if not self.detail_records:
+            for category in categories:
+                for item in category.get("images") or []:
+                    item.pop("recognition_display", None)
+            return
+        for category in categories:
+            algo_type = str(category.get("algoType") or "")
+            for item in category.get("images") or []:
+                default_rec = str(item.get("recognition") or "")
+                item["recognition_display"] = self._get_mode2_recognition(
+                    algo_type, str(item.get("imageName") or ""), default_rec
+                )
+    # === /patch: detail-recognition-display ===
 
     def _lookup_detail_record(
         self, algo_type: str, image_name: str
@@ -7001,6 +7114,12 @@ class ReviewSession:
                     continue
                 audit_status = status_value(item.get("auditStatus"))
                 recognition = str(item.get("recognition") or "")
+                display_recognition = recognition
+                if self.detail_records:
+                    # 兼容 detail_*.zip：识别结果列与 mode2“识别结果”列同一数据来源
+                    display_recognition = self._get_mode2_recognition(
+                        algo_type, str(item.get("imageName") or ""), recognition
+                    )
                 extra_match = self.extra_xlsx_recognition_enabled and any(
                     not recognition.strip() if keyword == "" else keyword in recognition
                     for keyword in self.extra_xlsx_recognition_keywords
@@ -7014,7 +7133,7 @@ class ReviewSession:
                 record: dict[str, Any] = {
                     "algoType": self.algo_type_labels.get(algo_type, algo_type),
                     "pointName": str(item.get("pointName") or item.get("pointCode") or item.get("imageName") or ""),
-                    "recognition": recognition.strip() or "无分析结果",
+                    "recognition": display_recognition.strip() or "无分析结果",
                     "auditStatus": audit_status,
                     "item": item,
                     "algoKey": algo_type,
@@ -7026,7 +7145,7 @@ class ReviewSession:
                     record = {
                         "algoType": self.algo_type_labels.get(algo_type, algo_type),
                         "pointName": record["pointName"],
-                        "recognition": recognition.strip() or "无分析结果",
+                        "recognition": display_recognition.strip() or "无分析结果",
                         "auditStatus": audit_status,
                         "imagePath": self.backup_dir / record["filename"],
                         "imageLabel": record["filename"],
@@ -7063,6 +7182,8 @@ class ReviewSession:
                         self.solution_rules,
                         record["situation"],
                         record["recognition"],
+                        # 兼容 detail_*.zip：错误/问题图片的 Result 用模糊匹配
+                        fuzzy=bool(self.detail_records) and record["situation"] in ("算法不准", "问题图片"),
                     )
                 record["responsible"] = resolve_responsible(
                     self.responsible_rules,
@@ -7210,6 +7331,9 @@ class ReviewSession:
         if normal_rows:
             write_section(row_index, "算法正常", normal_rows)
 
+        # classic 样式：右侧追加“算法统计”子表（布局同 mode2 算法准确率，附 seaborn 图）
+        self._write_algorithm_stats_sheet(workbook)
+
         workbook.save(workbook_path)
         logging.info(
             "m 模式生成核算报告清单: %s（算法不准=%s，问题图片=%s，算法正常=%s）",
@@ -7219,6 +7343,374 @@ class ReviewSession:
             len(normal_rows),
         )
         return workbook_path
+
+    def _write_algorithm_stats_sheet(self, workbook) -> None:
+        """classic 清单追加“算法统计”子表。
+
+        布局与 mode2 的“算法准确率”一致；并在合计行下方附加两张 seaborn 图：
+        1) 堆叠直方图：x 轴为算法类别（默认按记录总数从左到右递增），
+           图例位于图内右上方，状态色自下而上由淡到鲜艳，可 3D 化；
+        2) 饼图：展示合计行各状态（准确/不准确/偏移/模糊/遮掩/未定义）占比，
+           可伪 3D 化。
+        显示细节由 checklist_chart 配置控制（可隐藏轴标签/标题等）。
+        """
+        # 汇总各算法状态：
+        # 偏移/模糊/遮掩 的点位自动从 不准确/问题图片 中排除；
+        # 问题图片（无偏移/模糊/遮掩）与未审核一并归入 未定义。
+        algo_stats: dict[str, dict[str, int]] = {}
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            at = str(stat.get("algoType") or "").strip()
+            if not at:
+                continue
+            if at not in algo_stats:
+                algo_stats[at] = {"total": 0, "correct": 0, "inacc": 0, "offset": 0, "blur": 0, "cover": 0, "undefined": 0}
+            for i in stat.get("imagesData", []):
+                if not isinstance(i, dict):
+                    continue
+                algo_stats[at]["total"] += 1
+                status = status_value(i.get("auditStatus"))
+                abn = str(i.get("abnormal_type") or "").strip()
+                if status == 1:
+                    algo_stats[at]["correct"] += 1
+                elif abn == "偏移":
+                    algo_stats[at]["offset"] += 1
+                elif abn == "模糊":
+                    algo_stats[at]["blur"] += 1
+                elif abn == "遮掩":
+                    algo_stats[at]["cover"] += 1
+                elif status == 2:
+                    algo_stats[at]["inacc"] += 1
+                else:
+                    # 未审核(0) 与 问题图片(3，无偏移/模糊/遮掩) 归入未定义
+                    algo_stats[at]["undefined"] += 1
+        if not algo_stats:
+            return
+
+        def calc_acc(at: str) -> float:
+            st = algo_stats[at]
+            denom = st["correct"] + st["inacc"]
+            if denom == 0:
+                return -1.0
+            return st["correct"] / denom
+
+        sorted_algos = sorted(algo_stats.keys(), key=calc_acc)
+
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+        thin_black = Side(style="thin", color="000000")
+        border = Border(left=thin_black, right=thin_black, top=thin_black, bottom=thin_black)
+        centered = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        wrapped = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        sheet = workbook.create_sheet("算法统计", 1)
+        sheet.sheet_view.showGridLines = False
+        sheet.merge_cells("A1:J1")
+        sheet["A1"] = "各算法准确率"
+        sheet["A1"].font = Font(bold=True, size=16)
+        sheet["A1"].alignment = centered
+        sheet.row_dimensions[1].height = 40
+        sheet.merge_cells("A2:J2")
+        sheet["A2"] = "统计口径：准确率 = 准确 ÷（准确 + 不准确）；偏移/模糊/遮掩/未定义不计入分母；按准确率升序排列。"
+        sheet["A2"].alignment = Alignment(horizontal="left", vertical="center")
+        algo_headers = ["序号", "算法类型", "记录总数", "准确", "不准确", "偏移", "模糊", "遮掩", "未定义", "准确率"]
+        for c, h in enumerate(algo_headers, 1):
+            cell = sheet.cell(3, c, h)
+            cell.font = Font(bold=True)
+            cell.border = border
+            cell.alignment = centered
+            cell.fill = PatternFill("solid", fgColor="DDDDDD")
+        algo_widths = {"A": 8, "B": 30, "C": 12, "D": 10, "E": 10, "F": 10, "G": 10, "H": 10, "I": 12, "J": 12}
+        for k, v in algo_widths.items():
+            sheet.column_dimensions[k].width = v
+
+        r2 = 4
+        sum_total = sum_correct = sum_inacc = sum_offset = sum_blur = sum_cover = sum_undefined = 0
+        for seq, at in enumerate(sorted_algos, 1):
+            st = algo_stats[at]
+            denom = st["correct"] + st["inacc"]
+            acc_str = f"{st['correct'] / denom * 100:.1f}%" if denom > 0 else "—"
+            sheet.cell(r2, 1, seq).alignment = centered
+            sheet.cell(r2, 2, at).alignment = wrapped
+            sheet.cell(r2, 3, st["total"]).alignment = centered
+            sheet.cell(r2, 4, st["correct"]).alignment = centered
+            sheet.cell(r2, 5, st["inacc"]).alignment = centered
+            sheet.cell(r2, 6, st["offset"]).alignment = centered
+            sheet.cell(r2, 7, st["blur"]).alignment = centered
+            sheet.cell(r2, 8, st["cover"]).alignment = centered
+            sheet.cell(r2, 9, st["undefined"]).alignment = centered
+            sheet.cell(r2, 10, acc_str).alignment = centered
+            for c in range(1, 11):
+                sheet.cell(r2, c).border = border
+            sum_total += st["total"]
+            sum_correct += st["correct"]
+            sum_inacc += st["inacc"]
+            sum_offset += st["offset"]
+            sum_blur += st["blur"]
+            sum_cover += st["cover"]
+            sum_undefined += st["undefined"]
+            r2 += 1
+
+        sum_denom = sum_correct + sum_inacc
+        sum_acc_str = f"{sum_correct / sum_denom * 100:.1f}%" if sum_denom > 0 else "—"
+        sheet.cell(r2, 1, "合计").alignment = centered
+        sheet.cell(r2, 2, "").alignment = centered
+        sheet.cell(r2, 3, sum_total).alignment = centered
+        sheet.cell(r2, 4, sum_correct).alignment = centered
+        sheet.cell(r2, 5, sum_inacc).alignment = centered
+        sheet.cell(r2, 6, sum_offset).alignment = centered
+        sheet.cell(r2, 7, sum_blur).alignment = centered
+        sheet.cell(r2, 8, sum_cover).alignment = centered
+        sheet.cell(r2, 9, sum_undefined).alignment = centered
+        sheet.cell(r2, 10, sum_acc_str).alignment = centered
+        sheet.cell(r2, 1).font = Font(bold=True)
+        for c in range(1, 11):
+            sheet.cell(r2, c).border = border
+
+        # ---- seaborn 图表 ----
+        try:
+            import numpy as np
+            import matplotlib
+
+            try:
+                matplotlib.use("Agg")
+            except Exception:
+                pass
+            import matplotlib.pyplot as plt
+
+            try:
+                import seaborn as sns
+            except Exception:
+                sns = None
+
+            from openpyxl.drawing.image import Image as ExcelImage
+        except Exception as exc:
+            logging.warning("classic 算法统计图表依赖缺失，已跳过图表: %s", exc)
+            return
+
+        # 中文字体（Windows 常用 CJK 字体优先），避免算法类别/图例乱码
+        try:
+            matplotlib.rcParams["font.sans-serif"] = [
+                "Microsoft YaHei", "SimHei", "SimSun", "Noto Sans CJK SC", "DejaVu Sans",
+            ]
+            matplotlib.rcParams["axes.unicode_minus"] = False
+        except Exception:
+            pass
+
+        # 图表显示参数（checklist_chart 配置，缺失时用内置默认）
+        chart_cfg = load_checklist_chart(self.config_path)
+        show_labels = bool(chart_cfg.get("show_labels", False))
+        show_title = bool(chart_cfg.get("show_title", False))
+        legend_position = str(chart_cfg.get("legend_position", "inside_top_right")).strip().lower()
+        sort_x_by = str(chart_cfg.get("sort_x_by", "count")).strip().lower()
+        color_gradient = bool(chart_cfg.get("color_gradient", True))
+        legend_sort_by_count = bool(chart_cfg.get("legend_sort_by_count", True))
+        bar_3d = bool(chart_cfg.get("bar_3d", True))
+        pie_3d = bool(chart_cfg.get("pie_3d", True))
+        bar_figsize = tuple(chart_cfg.get("bar_figsize", (11.0, 6.5)))
+        pie_figsize = tuple(chart_cfg.get("pie_figsize", (8.5, 6.5)))
+        pie_labels_fontsize = int(chart_cfg.get("pie_labels_fontsize", 13))
+        pie_labels_colored = bool(chart_cfg.get("pie_labels_colored", True))
+
+        status_keys = [
+            ("correct", "准确"),
+            ("inacc", "不准确"),
+            ("offset", "偏移"),
+            ("blur", "模糊"),
+            ("cover", "遮掩"),
+            ("undefined", "未定义"),
+        ]
+
+        def _lighten(hex_color: str, factor: float) -> str:
+            """把颜色向白色方向提亮；factor=0 保持原色，factor=1 变白。"""
+            from matplotlib.colors import to_hex, to_rgb
+            r, g, b = to_rgb(hex_color)
+            f = max(0.0, min(1.0, float(factor)))
+            return to_hex((r + (1 - r) * f, g + (1 - g) * f, b + (1 - b) * f))
+
+        # deep 基色（seaborn 优先，缺失时用等价的 deep 十六进制色）
+        if sns is not None:
+            base_colors = [matplotlib.colors.to_hex(c) for c in sns.color_palette("deep", len(status_keys))]
+        else:
+            base_colors = ["#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B3", "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD"]
+        # 颜色渐变：状态自下而上由淡到鲜艳（准确淡，越往上的偏移/遮掩越鲜艳）
+        if color_gradient:
+            n = len(status_keys)
+            palette = [
+                _lighten(base_colors[i], (n - 1 - i) / max(1, n - 1) * 0.55)
+                for i in range(n)
+            ]
+        else:
+            palette = base_colors
+        colors = dict(zip([label for _, label in status_keys], palette))
+
+        # 堆叠图 X 轴算法顺序：count=按记录总数从左到右递增 / accuracy=按准确率升序
+        if sort_x_by == "accuracy":
+            chart_algos = list(sorted_algos)
+        else:
+            chart_algos = sorted(algo_stats.keys(), key=lambda a: (algo_stats[a]["total"], a))
+
+        def _legend_handles():
+            from matplotlib.patches import Patch
+            entries = [(label, colors[label]) for _, label in status_keys]
+            if legend_sort_by_count:
+                totals = {
+                    label: sum(algo_stats[a][key] for a in algo_stats)
+                    for key, label in status_keys
+                }
+                entries = sorted(entries, key=lambda e: totals[e[0]])
+            return [
+                Patch(facecolor=c, edgecolor="white", label=l)
+                for l, c in entries
+            ]
+
+        chart_dir = self.temp_root / "classic_stats_charts"
+        chart_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            # 1) 堆叠直方图：x=算法类别，y=各算法状态个数（可 3D / 2D）
+            bar_path = chart_dir / "stats_stacked_bar.png"
+            drawn = False
+            if bar_3d:
+                try:
+                    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
+                    fig = plt.figure(figsize=bar_figsize, dpi=100)
+                    fig.patch.set_facecolor("white")
+                    ax = fig.add_subplot(111, projection="3d")
+                    xpos = np.arange(len(chart_algos))
+                    bottoms = np.zeros(len(chart_algos))
+                    for key, label in status_keys:
+                        values = np.array([algo_stats[a][key] for a in chart_algos])
+                        ax.bar3d(
+                            xpos, np.zeros(len(chart_algos)), bottoms,
+                            0.6, 0.6, values,
+                            color=colors[label], shade=True, alpha=0.95,
+                            edgecolor="white", linewidth=0.5,
+                        )
+                        bottoms += values
+                    ax.set_xticks(xpos)
+                    ax.set_xticklabels(chart_algos, rotation=30, ha="right", fontsize=9)
+                    ax.set_yticks([])
+                    ax.set_yticklabels([])
+                    if show_labels:
+                        ax.set_xlabel("算法类别")
+                        ax.set_zlabel("算法状态个数")
+                    if show_title:
+                        ax.set_title("各算法状态个数统计（堆叠直方图）", fontsize=13)
+                    if legend_position != "none":
+                        if legend_position == "inside_top_left":
+                            ax.legend(
+                                handles=_legend_handles(),
+                                loc="upper left",
+                                bbox_to_anchor=(0.0, 1.0),
+                                frameon=True,
+                                fontsize=9,
+                            )
+                        elif legend_position == "inside_top_right":
+                            ax.legend(
+                                handles=_legend_handles(),
+                                loc="upper right",
+                                bbox_to_anchor=(1.0, 1.0),
+                                frameon=True,
+                                fontsize=9,
+                            )
+                        else:
+                            ax.legend(
+                                handles=_legend_handles(),
+                                loc="upper left",
+                                bbox_to_anchor=(1.02, 1),
+                                frameon=True,
+                                fontsize=9,
+                            )
+                    # 3D 轴不适用 tight_layout，手动留白
+                    fig.subplots_adjust(left=0.02, right=0.98, top=0.98, bottom=0.10)
+                    fig.savefig(bar_path, bbox_inches="tight", facecolor="white")
+                    plt.close(fig)
+                    drawn = True
+                except Exception:
+                    plt.close("all")
+            if not drawn:
+                # 2D 堆叠直方图（回退或 bar_3d=false）
+                fig, ax = plt.subplots(figsize=bar_figsize, dpi=100)
+                fig.patch.set_facecolor("white")
+                bottoms = np.zeros(len(chart_algos))
+                for key, label in status_keys:
+                    values = np.array([algo_stats[a][key] for a in chart_algos])
+                    ax.bar(chart_algos, values, bottom=bottoms, label=label, color=colors[label], width=0.6, edgecolor="white")
+                    bottoms += values
+                if show_labels:
+                    ax.set_xlabel("算法类别")
+                    ax.set_ylabel("算法状态个数")
+                if show_title:
+                    ax.set_title("各算法状态个数统计（堆叠直方图）", fontsize=13)
+                if legend_position != "none":
+                    if legend_position == "inside_top_left":
+                        ax.legend(handles=_legend_handles(), loc="upper left", bbox_to_anchor=(0.0, 1.0), frameon=True, fontsize=9)
+                    elif legend_position == "inside_top_right":
+                        ax.legend(handles=_legend_handles(), loc="upper right", bbox_to_anchor=(1.0, 1.0), frameon=True, fontsize=9)
+                    else:
+                        ax.legend(handles=_legend_handles(), loc="upper left", bbox_to_anchor=(1.02, 1), frameon=True, fontsize=9)
+                ax.grid(axis="y", linestyle="--", alpha=0.5)
+                plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
+                fig.tight_layout()
+                fig.savefig(bar_path, bbox_inches="tight", facecolor="white")
+                plt.close(fig)
+
+            # 2) 饼图：合计行各状态占比（伪 3D 甜甜圈）
+            total_values = [sum_correct, sum_inacc, sum_offset, sum_blur, sum_cover, sum_undefined]
+            pie_labels = [label for _, label in status_keys]
+            pie_items = [
+                (label, value, colors[label])
+                for label, value in zip(pie_labels, total_values)
+                if value > 0
+            ]
+            fig2, ax2 = plt.subplots(figsize=pie_figsize, dpi=100)
+            fig2.patch.set_facecolor("white")
+            wedge_width = 0.32 if pie_3d else 1.0
+            explode = ([0.03] * len(pie_items)) if pie_3d else None
+            patches, texts, autotexts = ax2.pie(
+                [v for _, v, _ in pie_items],
+                labels=[l for l, _, _ in pie_items],
+                colors=[c for _, _, c in pie_items],
+                autopct="%1.1f%%",
+                startangle=90,
+                shadow=pie_3d,
+                explode=explode,
+                pctdistance=0.82 if pie_3d else 0.62,
+                labeldistance=1.12,
+                wedgeprops=dict(width=wedge_width, edgecolor="white", linewidth=1.4),
+                textprops=dict(fontsize=pie_labels_fontsize),
+            )
+            # 逐标签设置颜色（按状态染色：准确、不准确等各用扇区颜色）与字号
+            for txt in texts:
+                label = txt.get_text()
+                if pie_labels_colored and label in colors:
+                    txt.set_color(colors[label])
+                txt.set_fontsize(pie_labels_fontsize)
+            # 百分比文字同步放大并加粗
+            for at in autotexts:
+                at.set_fontsize(max(9, pie_labels_fontsize - 2))
+                at.set_color("black")
+                at.set_weight("bold")
+            if show_title:
+                ax2.set_title("合计状态分布（饼图）", fontsize=13)
+            ax2.axis("equal")
+            fig2.tight_layout()
+            pie_path = chart_dir / "stats_pie.png"
+            fig2.savefig(pie_path, bbox_inches="tight", facecolor="white")
+            plt.close(fig2)
+
+            # 合计行下方放置两张图
+            chart_row = r2 + 2
+            bar_img = ExcelImage(bar_path)
+            bar_img.width = 520
+            bar_img.height = 330
+            sheet.add_image(bar_img, f"A{chart_row}")
+            pie_img = ExcelImage(pie_path)
+            pie_img.width = 400
+            pie_img.height = 310
+            sheet.add_image(pie_img, f"F{chart_row}")
+        except Exception as exc:
+            logging.warning("classic 算法统计图表生成失败: %s", exc)
 
     def _compute_algorithm_diff(self) -> tuple[list[str], list[str]]:
         """对比 accuracy.json 的 algoType 与 result-2.xlsx 的算法小类。
@@ -7418,6 +7910,7 @@ class ReviewSession:
             self._clamp_position(categories)
             self._decorate_inference(categories)
             self._decorate_detail_iou(categories)
+            self._decorate_detail_recognition(categories)
             return {
                 "package": self.input_package.name,
                 "categories": categories,
