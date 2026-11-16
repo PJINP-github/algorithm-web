@@ -554,7 +554,7 @@ checklist_chart:
   bar_grid_color: "#FFFFFF"
   # 各状态颜色（堆叠直方图与饼图共用），顺序固定：准确/不准确/偏移/模糊/遮掩/未定义
   # 可只写前几项，未写的状态沿用内置配色；写全后 color_gradient 不再生效（所见即配置）
-  status_colors: ["#0E7CEA", "#9C3612", "#EB3F00", "#57857F", "#B6A1DC", "#DDB6A2"]
+  status_colors: ["#3591CF", "#9C3612", "#EB3F00", "#57857F", "#B6A1DC", "#DDB6A2"]
   # 图片尺寸（宽, 高）
   bar_figsize: [11, 6.5]
   pie_figsize: [8.5, 6.5]

@@ -583,8 +583,14 @@ HTML_PAGE = r"""<!doctype html>
     }
     .brand {
       flex: 0 0 auto;
-      font-size: 16px;
+      display: flex;
+      align-items: center;
+      padding-right: 10px;
+      border-right: 1px solid var(--line);
+      font-size: 14px;
       font-weight: 700;
+      letter-spacing: 0.5px;
+      color: var(--text);
       white-space: nowrap;
     }
     .top-stats {
@@ -996,6 +1002,7 @@ HTML_PAGE = r"""<!doctype html>
       box-shadow: 0 8px 28px #0008;
     }
     .notice.error { border-color: var(--red); }
+    .notice.warn { border-color: var(--amber); }
     #calibrateButton { display: none !important; }
     /* === patch-detail-iou === */
     #refResize { display: none !important; }
@@ -1355,6 +1362,7 @@ HTML_PAGE = r"""<!doctype html>
 <body>
   <main class="app">
     <header class="topbar">
+      <div class="brand">巡视点位确认</div>
       <div id="topStats" class="top-stats"></div>
       <div id="statusSummary" class="status-summary"></div>
     </header>
@@ -1501,6 +1509,7 @@ HTML_PAGE = r"""<!doctype html>
       autoClickTimer: null,
       saving: false,
       noticeTimer: null,
+      noticeTick: null,
       calibrateMode: false,
       boxCalibrateMode: false,
       calibrationPoints: [],
@@ -1574,13 +1583,34 @@ HTML_PAGE = r"""<!doctype html>
       app.savedStatus = item ? item.auditStatus : 0;
     }
 
-    function showNotice(message, error = false) {
+    function showNotice(message, error = false, options = null) {
       const node = $("notice");
-      node.textContent = message;
-      node.className = error ? "notice error" : "notice";
+      const opts = options || {};
+      const tone = opts.tone || (error ? "error" : "");
+      node.className = tone ? `notice ${tone}` : "notice";
       node.hidden = false;
       clearTimeout(app.noticeTimer);
-      app.noticeTimer = setTimeout(() => node.hidden = true, 2600);
+      clearInterval(app.noticeTick);
+      app.noticeTick = null;
+      const seconds = Number(opts.seconds) || 0;
+      if (seconds <= 0) {
+        node.textContent = message;
+        app.noticeTimer = setTimeout(() => node.hidden = true, 2600);
+        return;
+      }
+      // 倒计时：文案末尾追加剩余秒数（3.0 → 0.0，不显示单位），归零后自动隐藏
+      const deadline = Date.now() + seconds * 1000;
+      const tick = () => {
+        const left = Math.max(0, (deadline - Date.now()) / 1000);
+        node.textContent = `${message} ${left.toFixed(1)}`;
+        if (left <= 0) {
+          clearInterval(app.noticeTick);
+          app.noticeTick = null;
+          app.noticeTimer = setTimeout(() => node.hidden = true, 300);
+        }
+      };
+      tick();
+      app.noticeTick = setInterval(tick, 100);
     }
 
     function statusValue(value) {
@@ -2458,7 +2488,7 @@ HTML_PAGE = r"""<!doctype html>
         } else {
           // 首次点击或超时15秒，弹出提示并记录时间
           lastExportWarnTime = now;
-          showNotice("[WARN:存在异常点位]", true);
+          showNotice("[WARN:存在异常点位]", false, { tone: "warn", seconds: 3 });
           return;
         }
       }
