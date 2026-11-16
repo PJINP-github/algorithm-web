@@ -4108,7 +4108,10 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
 
     返回 dict，含 show_labels / show_title / legend_position / sort_x_by /
     color_gradient / legend_sort_by_count / bar_3d / pie_3d /
-    bar_figsize / pie_figsize / pie_labels_fontsize / pie_labels_colored；
+    bar_figsize / pie_figsize / pie_labels_fontsize / pie_labels_colored /
+    bar_width / bar_gap / bar_edge_width / bar_edge_color / bar_inner_edge /
+    bar_background / bar_background_color / bar_grid_color / status_colors /
+    pie_edge_color / pie_edge_width；
     配置缺失或解析失败时返回内置默认值。
     """
     defaults: dict[str, object] = {
@@ -4124,6 +4127,17 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
         "pie_figsize": (8.5, 6.5),
         "pie_labels_fontsize": 13,
         "pie_labels_colored": True,
+        "bar_width": 0.6,
+        "bar_gap": 0.0,
+        "bar_edge_width": 0.8,
+        "bar_edge_color": "black",
+        "bar_inner_edge": True,
+        "bar_background": "panel",
+        "bar_background_color": "#EAEAF2",
+        "bar_grid_color": "#FFFFFF",
+        "status_colors": (),
+        "pie_edge_color": "black",
+        "pie_edge_width": 1.0,
     }
     if not config_path.exists():
         return defaults
@@ -4132,8 +4146,22 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
     item_pattern = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
     inside = False
     parsed: dict[str, str] = {}
+
+    def _strip_comment(raw: str) -> str:
+        """去掉行内注释；引号内的 “#”（如十六进制颜色）保留。"""
+        quote = ""
+        for idx, ch in enumerate(raw):
+            if ch in ("'", '"'):
+                if not quote:
+                    quote = ch
+                elif quote == ch:
+                    quote = ""
+            elif ch == "#" and not quote:
+                return raw[:idx]
+        return raw
+
     for raw_line in config_path.read_text(encoding="utf-8-sig").splitlines():
-        line = raw_line.split("#", 1)[0].rstrip()
+        line = _strip_comment(raw_line).rstrip()
         if not line.strip():
             continue
         if section_pattern.match(line):
@@ -4146,7 +4174,10 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
             else:
                 inside = False
     result = dict(defaults)
-    for key in ("show_labels", "show_title", "color_gradient", "legend_sort_by_count", "bar_3d", "pie_3d"):
+    for key in (
+        "show_labels", "show_title", "color_gradient", "legend_sort_by_count",
+        "bar_3d", "pie_3d", "bar_inner_edge",
+    ):
         if key in parsed:
             result[key] = str(parsed[key]).strip().lower() in ("1", "true", "yes", "on")
     if parsed.get("legend_position"):
@@ -4167,6 +4198,39 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
             pass
     if "pie_labels_colored" in parsed:
         result["pie_labels_colored"] = str(parsed["pie_labels_colored"]).strip().lower() in ("1", "true", "yes", "on")
+    for key in ("bar_width", "bar_gap", "bar_edge_width", "pie_edge_width"):
+        if key in parsed:
+            try:
+                result[key] = max(0.0, float(parsed[key]))
+            except (TypeError, ValueError):
+                pass
+    # 边界色：6 位十六进制（333333）与带引号的 "#333333" 都支持；颜色名（含 none）原样保留
+    for key in ("bar_edge_color", "pie_edge_color"):
+        if parsed.get(key):
+            color = str(parsed[key]).strip().strip('"').strip("'")
+            if re.fullmatch(r"[0-9A-Fa-f]{6}", color):
+                color = "#" + color
+            result[key] = color
+    if parsed.get("bar_background"):
+        value = str(parsed["bar_background"]).strip().lower()
+        result["bar_background"] = value if value in ("none", "panel") else "panel"
+    for key in ("bar_background_color", "bar_grid_color"):
+        if parsed.get(key):
+            value = str(parsed[key]).strip().strip('"').strip("'")
+            if re.fullmatch(r"[0-9A-Fa-f]{6}", value):
+                value = "#" + value
+            result[key] = value
+    if parsed.get("status_colors"):
+        # 支持 ["#111111", "#222222"] / 111111,222222 / 颜色名混写
+        raw = str(parsed["status_colors"]).strip().strip("[]")
+        colors: list[str] = []
+        for item in re.split(r"[,;]", raw):
+            text = strip_yaml_scalar(item)
+            if not text:
+                continue
+            colors.append("#" + text if re.fullmatch(r"[0-9A-Fa-f]{6}", text) else text)
+        if colors:
+            result["status_colors"] = tuple(colors)
     return result
 
 
@@ -7351,7 +7415,9 @@ class ReviewSession:
         1) 堆叠直方图：x 轴为算法类别（默认按记录总数从左到右递增），
            图例位于图内右上方，状态色自下而上由淡到鲜艳，可 3D 化；
         2) 饼图：展示合计行各状态（准确/不准确/偏移/模糊/遮掩/未定义）占比，
-           可伪 3D 化。
+           可伪 3D 化；内部百分比与外部状态名按梯度螺旋逐级错开半径，避免相互遮盖。
+        两张图都弱化“准确/正常”（浅色、标签转灰），异常状态保持鲜艳；
+        堆叠直方图的图例自上而下与堆叠次序一致（正常状态排在图例最下方）。
         显示细节由 checklist_chart 配置控制（可隐藏轴标签/标题等）。
         """
         # 汇总各算法状态：
@@ -7510,6 +7576,43 @@ class ReviewSession:
         pie_figsize = tuple(chart_cfg.get("pie_figsize", (8.5, 6.5)))
         pie_labels_fontsize = int(chart_cfg.get("pie_labels_fontsize", 13))
         pie_labels_colored = bool(chart_cfg.get("pie_labels_colored", True))
+        bar_width = float(chart_cfg.get("bar_width", 0.6))
+        bar_gap = float(chart_cfg.get("bar_gap", 0.0))
+        bar_edge_width = float(chart_cfg.get("bar_edge_width", 0.8))
+        bar_edge_color = str(chart_cfg.get("bar_edge_color", "black")).strip()
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", bar_edge_color):
+            bar_edge_color = "#" + bar_edge_color
+        try:
+            matplotlib.colors.to_rgba(bar_edge_color)
+        except (ValueError, TypeError):
+            # 颜色写错时不至于让两张图一起失败，回退黑边
+            bar_edge_color = "black"
+        bar_inner_edge = bool(chart_cfg.get("bar_inner_edge", True))
+        bar_background = str(chart_cfg.get("bar_background", "panel")).strip().lower()
+        if bar_background not in ("none", "panel"):
+            bar_background = "panel"
+        bar_bg_color = str(chart_cfg.get("bar_background_color", "#EAEAF2")).strip() or "#EAEAF2"
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", bar_bg_color):
+            bar_bg_color = "#" + bar_bg_color
+        bar_grid_color = str(chart_cfg.get("bar_grid_color", "#FFFFFF")).strip() or "#FFFFFF"
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", bar_grid_color):
+            bar_grid_color = "#" + bar_grid_color
+        try:
+            matplotlib.colors.to_rgba(bar_bg_color)
+        except (ValueError, TypeError):
+            bar_bg_color = "#EAEAF2"
+        try:
+            matplotlib.colors.to_rgba(bar_grid_color)
+        except (ValueError, TypeError):
+            bar_grid_color = "#FFFFFF"
+        pie_edge_color = str(chart_cfg.get("pie_edge_color", "black")).strip()
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", pie_edge_color):
+            pie_edge_color = "#" + pie_edge_color
+        try:
+            matplotlib.colors.to_rgba(pie_edge_color)
+        except (ValueError, TypeError):
+            pie_edge_color = "black"
+        pie_edge_width = float(chart_cfg.get("pie_edge_width", 1.0))
 
         status_keys = [
             ("correct", "准确"),
@@ -7527,21 +7630,62 @@ class ReviewSession:
             f = max(0.0, min(1.0, float(factor)))
             return to_hex((r + (1 - r) * f, g + (1 - g) * f, b + (1 - b) * f))
 
+        def _contrast_color(hex_color: str) -> str:
+            """按底色明度返回反色文字色：深底用白字，浅底用深灰字。"""
+            from matplotlib.colors import to_rgb
+            r, g, b = to_rgb(hex_color)
+            return "#333333" if 0.299 * r + 0.587 * g + 0.114 * b >= 0.5 else "#FFFFFF"
+
+        def _readable(hex_color: str, target: float = 0.45) -> str:
+            """把颜色压到可读明度，用于饼图旁的状态名（浅色也不至于看不见）。"""
+            from matplotlib.colors import hsv_to_rgb, rgb_to_hsv, to_hex, to_rgb
+            r, g, b = to_rgb(hex_color)
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            hue, sat, val = rgb_to_hsv((r, g, b))
+            if lum > target:
+                val = max(0.05, val * target / max(lum, 1e-6))
+            # 浅色压暗后容易变成灰块，饱和度过低时补一点，保留状态色相
+            return to_hex(hsv_to_rgb((hue, max(sat, 0.30), val)))
+
+        # 状态配色：checklist_chart.status_colors 按序覆盖（准确/不准确/偏移/模糊/遮掩/未定义），
+        # 未配置的状态沿用内置配色，部分覆盖、非法颜色都不会影响出图
+        overrides: dict[int, str] = {}
+        for idx, raw in enumerate(chart_cfg.get("status_colors") or ()):
+            if idx >= len(status_keys):
+                break
+            item = str(raw).strip()
+            candidate = "#" + item if re.fullmatch(r"[0-9A-Fa-f]{6}", item) else item
+            try:
+                matplotlib.colors.to_rgba(candidate)
+            except (ValueError, TypeError):
+                logging.warning("checklist_chart.status_colors 第 %d 项颜色非法，已忽略: %s", idx + 1, item)
+                continue
+            overrides[idx] = candidate
+
         # deep 基色（seaborn 优先，缺失时用等价的 deep 十六进制色）
         if sns is not None:
             base_colors = [matplotlib.colors.to_hex(c) for c in sns.color_palette("deep", len(status_keys))]
         else:
             base_colors = ["#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B3", "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD"]
+        # 模糊/遮掩/未定义 常以窄条并排：改为深红—浅紫—深棕交替明暗，相邻层色差更明显
+        base_colors[3:6] = ["#C0392B", "#B39DDB", "#5D4037"]
         # 颜色渐变：状态自下而上由淡到鲜艳（准确淡，越往上的偏移/遮掩越鲜艳）
         if color_gradient:
             n = len(status_keys)
             palette = [
-                _lighten(base_colors[i], (n - 1 - i) / max(1, n - 1) * 0.55)
+                _lighten(base_colors[i], (n - 1 - i) / max(1, n - 1) * 0.18)
                 for i in range(n)
             ]
         else:
-            palette = base_colors
+            palette = list(base_colors)
+        # 弱化“正常/准确”：该状态通常占绝大多数，颜色压到背景层，其余状态保持鲜艳优先被看到
+        palette[0] = _lighten(base_colors[0], 0.80)
+        # 配置显式指定的颜色按原样生效（在渐变与弱化之后覆盖，所见即配置）
+        for idx, color in overrides.items():
+            palette[idx] = color
         colors = dict(zip([label for _, label in status_keys], palette))
+        # 饼图直接在扇区旁标注文字，浅色不可读：所有状态名统一压到可读明度
+        pie_label_colors = {label: _readable(c) for label, c in colors.items()}
 
         # 堆叠图 X 轴算法顺序：count=按记录总数从左到右递增 / accuracy=按准确率升序
         if sort_x_by == "accuracy":
@@ -7551,7 +7695,8 @@ class ReviewSession:
 
         def _legend_handles():
             from matplotlib.patches import Patch
-            entries = [(label, colors[label]) for _, label in status_keys]
+            # 图例自上而下的顺序与堆叠次序一致：堆顶状态在最上，正常状态在最下
+            entries = [(label, colors[label]) for _, label in reversed(status_keys)]
             if legend_sort_by_count:
                 totals = {
                     label: sum(algo_stats[a][key] for a in algo_stats)
@@ -7559,7 +7704,10 @@ class ReviewSession:
                 }
                 entries = sorted(entries, key=lambda e: totals[e[0]])
             return [
-                Patch(facecolor=c, edgecolor="white", label=l)
+                Patch(
+                    facecolor=c, edgecolor=bar_edge_color,
+                    linewidth=max(0.4, bar_edge_width * 0.5), label=l,
+                )
                 for l, c in entries
             ]
 
@@ -7576,15 +7724,22 @@ class ReviewSession:
                     fig = plt.figure(figsize=bar_figsize, dpi=100)
                     fig.patch.set_facecolor("white")
                     ax = fig.add_subplot(111, projection="3d")
+                    if bar_background == "panel":
+                        # 3D 面板沿用浅灰底色，与 2D 的 panel 背景保持一致
+                        ax.set_facecolor(bar_bg_color)
+                        for _axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+                            _axis.set_pane_color(matplotlib.colors.to_rgba(bar_bg_color))
+                            _axis.pane.set_edgecolor(bar_grid_color)
                     xpos = np.arange(len(chart_algos))
                     bottoms = np.zeros(len(chart_algos))
                     for key, label in status_keys:
                         values = np.array([algo_stats[a][key] for a in chart_algos])
                         ax.bar3d(
                             xpos, np.zeros(len(chart_algos)), bottoms,
-                            0.6, 0.6, values,
+                            bar_width, bar_width, values,
                             color=colors[label], shade=True, alpha=0.95,
-                            edgecolor="white", linewidth=0.5,
+                            edgecolor=bar_edge_color,
+                            linewidth=bar_edge_width,
                         )
                         bottoms += values
                     ax.set_xticks(xpos)
@@ -7633,10 +7788,44 @@ class ReviewSession:
                 fig, ax = plt.subplots(figsize=bar_figsize, dpi=100)
                 fig.patch.set_facecolor("white")
                 bottoms = np.zeros(len(chart_algos))
+                boundaries = []
                 for key, label in status_keys:
                     values = np.array([algo_stats[a][key] for a in chart_algos])
-                    ax.bar(chart_algos, values, bottom=bottoms, label=label, color=colors[label], width=0.6, edgecolor="white")
+                    ax.bar(
+                        chart_algos, values, bottom=bottoms, label=label,
+                        color=colors[label], width=bar_width,
+                        edgecolor="none", linewidth=0.0,
+                    )
                     bottoms += values
+                    boundaries.append(bottoms.copy())
+                # 柱子外边界：整根柱一个矩形描边，线宽不随堆叠层数叠加
+                if boundaries and bar_edge_width > 0:
+                    from matplotlib.patches import Rectangle
+                    for xi, total in enumerate(boundaries[-1]):
+                        if total <= 0:
+                            continue
+                        ax.add_patch(Rectangle(
+                            (xi - bar_width / 2, 0), bar_width, total,
+                            fill=False, edgecolor=bar_edge_color,
+                            linewidth=bar_edge_width, zorder=5,
+                        ))
+                # 堆叠层之间留缝（bar_gap>0 时生效，仅 2D；缝用背景色，与背景融为一体）
+                if bar_gap > 0:
+                    for xi in range(len(chart_algos)):
+                        for edge in boundaries[:-1]:
+                            ax.hlines(
+                                edge[xi], xi - bar_width / 2, xi + bar_width / 2,
+                                colors=bar_bg_color if bar_background == "panel" else "white",
+                                linewidth=bar_gap, zorder=3,
+                            )
+                # 不同颜色之间的内部隔断：与外边界同色同宽（bar_inner_edge=false 可关闭，留缝时以缝代替）
+                elif bar_inner_edge and bar_edge_width > 0:
+                    for xi in range(len(chart_algos)):
+                        for edge in boundaries[:-1]:
+                            ax.hlines(
+                                edge[xi], xi - bar_width / 2, xi + bar_width / 2,
+                                colors=bar_edge_color, linewidth=bar_edge_width, zorder=5,
+                            )
                 if show_labels:
                     ax.set_xlabel("算法类别")
                     ax.set_ylabel("算法状态个数")
@@ -7649,7 +7838,16 @@ class ReviewSession:
                         ax.legend(handles=_legend_handles(), loc="upper right", bbox_to_anchor=(1.0, 1.0), frameon=True, fontsize=9)
                     else:
                         ax.legend(handles=_legend_handles(), loc="upper left", bbox_to_anchor=(1.02, 1), frameon=True, fontsize=9)
-                ax.grid(axis="y", linestyle="--", alpha=0.5)
+                # 背景：panel=浅灰面板+白色网格（类 seaborn），none=纯白+虚线网格
+                ax.set_axisbelow(True)
+                if bar_background == "panel":
+                    ax.set_facecolor(bar_bg_color)
+                    ax.grid(True, axis="both", color=bar_grid_color, linewidth=1.1)
+                    ax.tick_params(axis="both", length=0)
+                    for spine in ax.spines.values():
+                        spine.set_visible(False)
+                else:
+                    ax.grid(axis="y", linestyle="--", alpha=0.5)
                 plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
                 fig.tight_layout()
                 fig.savefig(bar_path, bbox_inches="tight", facecolor="white")
@@ -7667,30 +7865,55 @@ class ReviewSession:
             fig2.patch.set_facecolor("white")
             wedge_width = 0.32 if pie_3d else 1.0
             explode = ([0.03] * len(pie_items)) if pie_3d else None
-            patches, texts, autotexts = ax2.pie(
+            wedges, _ = ax2.pie(
                 [v for _, v, _ in pie_items],
-                labels=[l for l, _, _ in pie_items],
                 colors=[c for _, _, c in pie_items],
-                autopct="%1.1f%%",
                 startangle=90,
+                counterclock=False,
                 shadow=pie_3d,
                 explode=explode,
-                pctdistance=0.82 if pie_3d else 0.62,
-                labeldistance=1.12,
-                wedgeprops=dict(width=wedge_width, edgecolor="white", linewidth=1.4),
-                textprops=dict(fontsize=pie_labels_fontsize),
+                wedgeprops=dict(width=wedge_width, edgecolor=pie_edge_color, linewidth=pie_edge_width),
             )
-            # 逐标签设置颜色（按状态染色：准确、不准确等各用扇区颜色）与字号
-            for txt in texts:
-                label = txt.get_text()
-                if pie_labels_colored and label in colors:
-                    txt.set_color(colors[label])
-                txt.set_fontsize(pie_labels_fontsize)
-            # 百分比文字同步放大并加粗
-            for at in autotexts:
-                at.set_fontsize(max(9, pie_labels_fontsize - 2))
-                at.set_color("black")
-                at.set_weight("bold")
+            # 文字手动排布：窄扇区密集时按“梯度螺旋”逐级外推半径，避免相互遮盖
+            total_sum = sum(v for _, v, _ in pie_items) or 1
+            inner_base, inner_step = (0.80, 0.12) if pie_3d else (0.58, 0.12)
+            outer_base, outer_step = 1.04, 0.10
+            dense_deg = 16.0
+            inner_min_deg = 18.0
+            rank = 0
+            prev_theta = None
+            if wedges:
+                prev_theta = np.deg2rad((wedges[-1].theta1 + wedges[-1].theta2) / 2.0)
+            for (label, value, color), wedge in zip(pie_items, wedges):
+                theta = np.deg2rad((wedge.theta1 + wedge.theta2) / 2.0)
+                if prev_theta is not None:
+                    delta = abs(((theta - prev_theta + np.pi) % (2 * np.pi)) - np.pi)
+                    rank = rank + 1 if np.rad2deg(delta) < dense_deg else 0
+                prev_theta = theta
+                cos_t, sin_t = float(np.cos(theta)), float(np.sin(theta))
+                pct_text = f"{value / total_sum * 100:.1f}%"
+                # 扇区够宽才在内部标百分比：按底色反色（深底白字、浅底深字）
+                if abs(wedge.theta2 - wedge.theta1) >= inner_min_deg:
+                    inner_r = inner_base + inner_step * rank
+                    ax2.text(
+                        cos_t * inner_r, sin_t * inner_r, pct_text,
+                        ha="center", va="center",
+                        fontsize=max(9, pie_labels_fontsize - 2),
+                        color="#5F5F5F" if label == "准确" else _contrast_color(color),
+                        weight="normal" if label == "准确" else "bold",
+                    )
+                    outer_text = label
+                else:
+                    # 窄扇区放不下内部文字，百分比并入外部名称，避免压到相邻扇区
+                    outer_text = f"{label} {pct_text}"
+                # 外部状态名：与百分比共用同一螺旋，同步错级
+                outer_r = outer_base + outer_step * rank
+                ax2.text(
+                    cos_t * outer_r, sin_t * outer_r, outer_text,
+                    ha="left" if cos_t >= 0 else "right", va="center",
+                    fontsize=pie_labels_fontsize,
+                    color=pie_label_colors[label] if pie_labels_colored else "#333333",
+                )
             if show_title:
                 ax2.set_title("合计状态分布（饼图）", fontsize=13)
             ax2.axis("equal")

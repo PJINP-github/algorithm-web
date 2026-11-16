@@ -544,13 +544,32 @@ checklist_chart:
   # 三维化显示效果：堆叠柱 3D / 饼图伪 3D
   bar_3d: false
   pie_3d: false
+  # 堆叠柱宽度（0~1，1=相邻柱贴合）
+  bar_width: 0.6
+  # 堆叠层之间的间隔（背景色缝宽，单位 pt；0 或删除该行 = 不留缝，仅 2D 生效）
+  bar_gap: 0
+  # 柱子边界线粗细（pt）与颜色：默认黑色细边，可用颜色名或 6 位十六进制（带不带 # 均可）
+  bar_edge_width: 0.8
+  bar_edge_color: black
+  # 不同颜色之间的内部隔断线（与边界同色同宽一起画；bar_gap>0 时以留缝代替，避免双线）
+  bar_inner_edge: true
+  # 堆叠柱背景：panel=浅灰面板+白色网格（类 seaborn），none=纯白+虚线网格
+  bar_background: panel
+  bar_background_color: "#EAEAF2"
+  bar_grid_color: "#FFFFFF"
+  # 各状态颜色（堆叠直方图与饼图共用），顺序固定：准确/不准确/偏移/模糊/遮掩/未定义
+  # 可只写前几项，未写的状态沿用内置配色；写全后 color_gradient 不再生效（所见即配置）
+  status_colors: ["#0E7CEA", "#9C3612", "#EB3F00", "#57857F", "#B6A1DC", "#DDB6A2"]
   # 图片尺寸（宽, 高）
   bar_figsize: [11, 6.5]
   pie_figsize: [8.5, 6.5]
   # 饼图/图例标签字号（放大以便阅读）
-  pie_labels_fontsize: 17
+  pie_labels_fontsize: 15
   # 饼图标签是否按状态染色（准确/不准确等各用扇区颜色）
   pie_labels_colored: true
+  # 饼图扇区边界：颜色与粗细（默认黑色，与堆叠柱边界统一；颜色写 none = 不描边）
+  pie_edge_color: black
+  pie_edge_width: 1.0
 
 
 draw_calib_by_default: true
