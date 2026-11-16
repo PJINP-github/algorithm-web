@@ -25,6 +25,8 @@ exclude_dirs:
   - .git
   - .agents
   - .codex
+  - .pyd
+  - .log
   # 运行期缓存与临时目录
   - .portal_recycle
   - .portal_tmp
@@ -48,6 +50,7 @@ exclude_dirs:
   - sources
   - tests
   - venv_linux
+  - Work-txt
 # ---------- 只输出路径，不读内容 ----------
 skip_content_dirs:
   - sources
@@ -66,7 +69,7 @@ skip_content_dirs:
   - model/Weekly-Summary-Print-tag-0.0.1+python
   - model/Weekly-Report-Print-tag-0.0.8+python
   # - model/Offline_Package_Organization-tag-0.0.12+python
-  # - model/trueno3_src-master-0.0.10  
+  - model/trueno3_src-master-0.0.10  
   
 # ---------- 精细控制（可选） ----------
 # 用来在 default_extensions 之外，为某些具体目录单独指定扩展名。

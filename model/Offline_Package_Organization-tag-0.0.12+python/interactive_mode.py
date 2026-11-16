@@ -5522,6 +5522,9 @@ class ReviewSessionOptions:
     draw_calib_by_default: bool = False
     abnormal_hotkey: str = "."
     auto_offset_threshold: float = 0.0
+    checklist_style: str = "classic"
+    mode2_box_color: str = "blue"
+    mode2_box_thickness: int = 3
 
     def session_kwargs(self) -> dict[str, Any]:
         return {
@@ -5564,6 +5567,9 @@ class ReviewSessionOptions:
             "draw_calib_by_default": self.draw_calib_by_default,
             "abnormal_hotkey": self.abnormal_hotkey,
             "auto_offset_threshold": self.auto_offset_threshold,
+            "checklist_style": self.checklist_style,
+            "mode2_box_color": self.mode2_box_color,
+            "mode2_box_thickness": self.mode2_box_thickness,
         }
 
 
@@ -5619,6 +5625,9 @@ class ReviewSession:
         draw_calib_by_default: bool = False,
         abnormal_hotkey: str = ".",
         auto_offset_threshold: float = 0.0,
+        checklist_style: str = "classic",
+        mode2_box_color: str = "blue",
+        mode2_box_thickness: int = 3,
     ) -> None:
         self.input_package = input_package
         self.source_package = Path(source_package) if source_package is not None else None
@@ -5633,6 +5642,9 @@ class ReviewSession:
         self.draw_calib_by_default = draw_calib_by_default
         self.abnormal_hotkey = abnormal_hotkey
         self.auto_offset_threshold = auto_offset_threshold
+        self.checklist_style = checklist_style
+        self.mode2_box_color = mode2_box_color
+        self.mode2_box_thickness = mode2_box_thickness
         self.output_root = output_root
         self.config_path = config_path
         self.save_problem_images = save_problem_images
@@ -6379,6 +6391,337 @@ class ReviewSession:
         }
         self.backup_records[key] = record
         return record
+
+    def _get_mode2_recognition(self, algo_type: str, image_name: str, default_recognition: str) -> str:
+        record = self._lookup_detail_record(algo_type, image_name)
+        if record:
+            res_text = str(record.get("result_text") or "").strip()
+            if res_text:
+                return res_text
+            items = record.get("result_items") or []
+            if isinstance(items, list) and items:
+                parts = []
+                for item in items:
+                    if not isinstance(item, dict): continue
+                    label = str(item.get("label") or "").strip()
+                    val = str(item.get("value") or "").strip()
+                    if label and val:
+                        parts.append(f"{label}:{val}")
+                    elif val:
+                        parts.append(val)
+                if parts:
+                    return ", ".join(parts)
+        return default_recognition
+
+    def _write_mode2_workbook(self) -> Path:
+        try:
+            from openpyxl import Workbook
+            from openpyxl.drawing.image import Image as ExcelImage
+            from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+            from PIL import Image as PILImage
+            import cv2
+            import numpy as np
+        except ImportError as exc:
+            raise RuntimeError("生成 mode2 清单需要 openpyxl, Pillow, opencv-python 和 numpy") from exc
+
+        workbook_path = nonconflicting_path(self.output_root / f"{dated_attachment_output_stem(self.input_package)}-清单.xlsx")
+        wb = Workbook()
+        
+        # --- Sheet 1: 审核报告 ---
+        sheet = wb.active
+        sheet.title = "审核报告"
+        sheet.sheet_view.showGridLines = False
+        
+        thin_black = Side(style="thin", color="000000")
+        border = Border(left=thin_black, right=thin_black, top=thin_black, bottom=thin_black)
+        centered = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        wrapped = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        
+        # 读取元数据
+        data = self.accuracy.get("data", {})
+        station_name = str(self.accuracy.get("stationName") or "变电站").strip()
+        task_name = str(data.get("taskName") or "").strip()
+        task_id = str(data.get("taskID") or "").strip()
+        project_id = str(self.accuracy.get("projectSN") or "").strip()
+        station_id = str(self.accuracy.get("stationSN") or "").strip()
+        node = str(data.get("nodeName") or "jx").strip()
+        run_time = str(self.archive_audit_time).strip()
+        report_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        
+        # 统计
+        all_items = []
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            algo_type = str(stat.get("algoType") or "").strip()
+            for item in stat.get("imagesData", []):
+                if isinstance(item, dict):
+                    all_items.append((algo_type, item))
+        
+        total_count = len(all_items)
+        marked_count = sum(1 for _, i in all_items if status_value(i.get("auditStatus")) != 0)
+        correct_count = sum(1 for _, i in all_items if status_value(i.get("auditStatus")) == 1)
+        inacc_count = sum(1 for _, i in all_items if status_value(i.get("auditStatus")) == 2)
+        problem_count = sum(1 for _, i in all_items if status_value(i.get("auditStatus")) == 3)
+        algo_count = len(self.accuracy.get("data", {}).get("statistic", []))
+        
+        acc_rate = (correct_count / (correct_count + inacc_count) * 100) if (correct_count + inacc_count) > 0 else 0.0
+        prob_rate = (problem_count / total_count * 100) if total_count > 0 else 0.0
+        
+        # 先给 A1:H7 所有单元格统一设置边框，防止合并后在 WPS 中发生边框溢出
+        for r in range(1, 8):
+            for c in range(1, 9):
+                sheet.cell(r, c).border = border
+                
+        # 标题
+        sheet.merge_cells("A1:H1")
+        sheet["A1"] = f"{station_name} 站算法审核报告"
+        sheet["A1"].font = Font(bold=True, size=18)
+        sheet["A1"].alignment = centered
+        sheet.row_dimensions[1].height = 40
+        
+        # 头部信息
+        headers = [
+            ("任务名称", task_name, "任务编号", task_id),
+            ("站点名称", station_name, "所属节点", node),
+            ("项目编号", project_id, "站点编号", station_id),
+            ("执行时间", run_time, "报告生成时间", report_time)
+        ]
+        for r_idx, (h1, v1, h2, v2) in enumerate(headers, start=2):
+            sheet.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=3)
+            sheet.merge_cells(start_row=r_idx, start_column=5, end_row=r_idx, end_column=8)
+            
+            sheet.cell(r_idx, 1, h1).font = Font(bold=True)
+            sheet.cell(r_idx, 2, v1)
+            sheet.cell(r_idx, 4, h2).font = Font(bold=True)
+            sheet.cell(r_idx, 5, v2)
+            
+        # 统计概况
+        summary_text = (
+            f"总任务数量 {total_count} 条，已审核 {marked_count} 条，准确 {correct_count} 条，"
+            f"不准确 {inacc_count} 条，拍照问题 {problem_count} 条，准确率 {acc_rate:.1f}%，"
+            f"拍照问题率 {prob_rate:.1f}%，覆盖算法 {algo_count} 种。"
+        )
+        sheet.merge_cells(start_row=6, start_column=2, end_row=6, end_column=8)
+        sheet.cell(6, 1, "统计概况").font = Font(bold=True)
+        sheet.cell(6, 2, summary_text)
+        
+        # 审核结论
+        conclusion_text = f"发现不准确记录 {inacc_count} 条、拍照问题记录 {problem_count} 条，请安排复核。"
+        sheet.merge_cells(start_row=7, start_column=2, end_row=7, end_column=8)
+        sheet.cell(7, 1, "审核结论").font = Font(bold=True)
+        sheet.cell(7, 2, conclusion_text)
+        
+        for r in range(2, 8):
+            sheet.row_dimensions[r].height = 28
+            for c in range(1, 9):
+                sheet.cell(r, c).alignment = wrapped
+                
+        # 明细表头
+        sheet.merge_cells("A9:H9")
+        sheet["A9"] = f"记录明细（共 {total_count} 条）"
+        sheet["A9"].font = Font(bold=True, size=14)
+        sheet["A9"].alignment = centered
+        sheet.row_dimensions[9].height = 30
+        
+        detail_headers = ["序号", "点位名称", "执行时间", "算法类型", "识别结果", "审核结论", "原图", "结果图"]
+        for c, h in enumerate(detail_headers, 1):
+            cell = sheet.cell(10, c, h)
+            cell.font = Font(bold=True)
+            cell.border = border
+            cell.alignment = centered
+            cell.fill = PatternFill("solid", fgColor="DDDDDD")
+            
+        # 列宽设置
+        widths = {"A": 6, "B": 30, "C": 22, "D": 20, "E": 30, "F": 12, "G": 30, "H": 30}
+        for k, v in widths.items():
+            sheet.column_dimensions[k].width = v
+            
+        img_w, img_h = 200, 150
+        
+        # 明细数据
+        r = 11
+        temp_img_dir = self.temp_root / "mode2_imgs"
+        temp_img_dir.mkdir(parents=True, exist_ok=True)
+        
+        for seq, (algo_type, item) in enumerate(all_items, 1):
+            image_name = str(item.get("imageName") or "").strip()
+            point_name = str(item.get("pointName") or item.get("pointCode") or image_name)
+            default_rec = str(item.get("recognition") or "").strip() or "无分析结果"
+            rec_text = self._get_mode2_recognition(algo_type, image_name, default_rec)
+            
+            status = status_value(item.get("auditStatus"))
+            status_str = {1: "准确", 2: "不准确", 3: "拍照问题"}.get(status, "未审核")
+            
+            sheet.cell(r, 1, seq).alignment = centered
+            sheet.cell(r, 2, point_name).alignment = wrapped
+            sheet.cell(r, 3, run_time).alignment = centered
+            sheet.cell(r, 4, algo_type).alignment = wrapped
+            sheet.cell(r, 5, rec_text).alignment = wrapped
+            sheet.cell(r, 6, status_str).alignment = centered
+            
+            for c in range(1, 7):
+                sheet.cell(r, c).border = border
+                
+            # 原图 (从 orig_images 画框)
+            orig_path = None
+            if getattr(self, "detail_root", None) and self.detail_root.is_dir():
+                orig_src = self.detail_root / "orig_images" / algo_type / image_name
+                if orig_src.is_file():
+                    orig_path = temp_img_dir / f"orig_{seq}.jpg"
+                    try:
+                        pil_img = PILImage.open(orig_src).convert("RGB")
+                        cv_img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+                        rec = self._lookup_detail_record(algo_type, image_name)
+                        pts = _detail_raw_points(rec, algo_type) if rec else None
+                        if pts:
+                            polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
+                            
+                            # 解析颜色
+                            color_str = getattr(self, "mode2_box_color", "blue").lower().strip()
+                            if color_str == "blue":
+                                box_bgr = (255, 0, 0)
+                            elif color_str == "green":
+                                box_bgr = (0, 255, 0)
+                            elif color_str == "red":
+                                box_bgr = (0, 0, 255)
+                            elif color_str.startswith("#") and len(color_str) == 7:
+                                try:
+                                    r = int(color_str[1:3], 16)
+                                    g = int(color_str[3:5], 16)
+                                    b = int(color_str[5:7], 16)
+                                    box_bgr = (b, g, r)
+                                except ValueError:
+                                    box_bgr = (255, 0, 0)
+                            else:
+                                box_bgr = (255, 0, 0)
+                                
+                            thickness = getattr(self, "mode2_box_thickness", 3)
+                            cv2.polylines(cv_img, [polygon], isClosed=True, color=box_bgr, thickness=thickness)
+                        cv2.imwrite(str(orig_path), cv_img)
+                    except Exception:
+                        orig_path = None
+            
+            if orig_path and orig_path.is_file():
+                try:
+                    img_obj = ExcelImage(orig_path)
+                    img_obj.width = img_w
+                    img_obj.height = img_h
+                    sheet.add_image(img_obj, f"G{r}")
+                except Exception:
+                    pass
+                    
+            # 结果图 (从 image_tree 拿)
+            res_src = self.image_tree / algo_type / image_name
+            if res_src.is_file():
+                try:
+                    img_obj = ExcelImage(res_src)
+                    img_obj.width = img_w
+                    img_obj.height = img_h
+                    sheet.add_image(img_obj, f"H{r}")
+                except Exception:
+                    pass
+                    
+            sheet.cell(r, 7).border = border
+            sheet.cell(r, 8).border = border
+            sheet.row_dimensions[r].height = 120
+            r += 1
+            
+        # --- Sheet 2: 算法准确率 ---
+        sheet2 = wb.create_sheet("算法准确率")
+        sheet2.sheet_view.showGridLines = False
+        
+        sheet2.merge_cells("A1:H1")
+        sheet2["A1"] = "各算法准确率"
+        sheet2["A1"].font = Font(bold=True, size=16)
+        sheet2["A1"].alignment = centered
+        sheet2.row_dimensions[1].height = 40
+        
+        sheet2.merge_cells("A2:H2")
+        sheet2["A2"] = "统计口径：准确率 = 准确 ÷（准确 + 不准确），拍照问题与未审核不计入分母；按准确率升序排列。"
+        sheet2["A2"].alignment = Alignment(horizontal="left", vertical="center")
+        
+        algo_headers = ["序号", "算法类型", "记录总数", "准确", "不准确", "拍照问题", "未审核", "准确率"]
+        for c, h in enumerate(algo_headers, 1):
+            cell = sheet2.cell(3, c, h)
+            cell.font = Font(bold=True)
+            cell.border = border
+            cell.alignment = centered
+            cell.fill = PatternFill("solid", fgColor="DDDDDD")
+            
+        algo_widths = {"A": 8, "B": 30, "C": 12, "D": 10, "E": 10, "F": 12, "G": 10, "H": 12}
+        for k, v in algo_widths.items():
+            sheet2.column_dimensions[k].width = v
+            
+        # 汇总数据
+        algo_stats = {}
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            at = str(stat.get("algoType") or "").strip()
+            if not at: continue
+            if at not in algo_stats:
+                algo_stats[at] = {"total":0, "correct":0, "inacc":0, "prob":0, "unmark":0}
+            for i in stat.get("imagesData", []):
+                if not isinstance(i, dict): continue
+                algo_stats[at]["total"] += 1
+                s = status_value(i.get("auditStatus"))
+                if s == 1: algo_stats[at]["correct"] += 1
+                elif s == 2: algo_stats[at]["inacc"] += 1
+                elif s == 3: algo_stats[at]["prob"] += 1
+                else: algo_stats[at]["unmark"] += 1
+                
+        # 按准确率升序排序
+        def calc_acc(at):
+            st = algo_stats[at]
+            denom = st["correct"] + st["inacc"]
+            if denom == 0: return -1.0
+            return st["correct"] / denom
+            
+        sorted_algos = sorted(algo_stats.keys(), key=calc_acc)
+        
+        r2 = 4
+        sum_total = sum_correct = sum_inacc = sum_prob = sum_unmark = 0
+        
+        for seq, at in enumerate(sorted_algos, 1):
+            st = algo_stats[at]
+            denom = st["correct"] + st["inacc"]
+            acc_str = f"{st['correct'] / denom * 100:.1f}%" if denom > 0 else "—"
+            
+            sheet2.cell(r2, 1, seq).alignment = centered
+            sheet2.cell(r2, 2, at).alignment = wrapped
+            sheet2.cell(r2, 3, st["total"]).alignment = centered
+            sheet2.cell(r2, 4, st["correct"]).alignment = centered
+            sheet2.cell(r2, 5, st["inacc"]).alignment = centered
+            sheet2.cell(r2, 6, st["prob"]).alignment = centered
+            sheet2.cell(r2, 7, st["unmark"]).alignment = centered
+            sheet2.cell(r2, 8, acc_str).alignment = centered
+            
+            for c in range(1, 9):
+                sheet2.cell(r2, c).border = border
+                
+            sum_total += st["total"]
+            sum_correct += st["correct"]
+            sum_inacc += st["inacc"]
+            sum_prob += st["prob"]
+            sum_unmark += st["unmark"]
+            r2 += 1
+            
+        # 合计行
+        sum_denom = sum_correct + sum_inacc
+        sum_acc_str = f"{sum_correct / sum_denom * 100:.1f}%" if sum_denom > 0 else "—"
+        
+        sheet2.cell(r2, 1, "合计").alignment = centered
+        sheet2.cell(r2, 2, "").alignment = centered
+        sheet2.cell(r2, 3, sum_total).alignment = centered
+        sheet2.cell(r2, 4, sum_correct).alignment = centered
+        sheet2.cell(r2, 5, sum_inacc).alignment = centered
+        sheet2.cell(r2, 6, sum_prob).alignment = centered
+        sheet2.cell(r2, 7, sum_unmark).alignment = centered
+        sheet2.cell(r2, 8, sum_acc_str).alignment = centered
+        sheet2.cell(r2, 1).font = Font(bold=True)
+        
+        for c in range(1, 9):
+            sheet2.cell(r2, c).border = border
+            
+        wb.save(workbook_path)
+        return workbook_path
 
     def _write_problem_images_workbook(self) -> Path:
         try:
@@ -7432,7 +7775,11 @@ class ReviewSession:
             # 生成辅助原图压缩包
             orig_images_zip = self._zip_unmarked_error_orig_images(self.exported.parent)
             
-            workbook_path = self._write_problem_images_workbook()
+            if self.checklist_style == "mode2":
+                workbook_path = self._write_mode2_workbook()
+            else:
+                workbook_path = self._write_problem_images_workbook()
+                
             self.exported_checklist = workbook_path
             
             try:
@@ -8159,6 +8506,12 @@ def run_interactive_mode(
     draw_calib_by_default = load_draw_calib_by_default(config_path)
     abnormal_hotkey = load_authority_abnormal_hotkey(Path(__file__).resolve().parent)
     auto_offset_threshold = load_authority_auto_offset_threshold(Path(__file__).resolve().parent)
+    checklist_style = load_yaml_scalar(config_path, "checklist_style", "classic").strip() or "classic"
+    mode2_box_color = load_yaml_scalar(config_path, "mode2_box_color", "blue").strip() or "blue"
+    try:
+        mode2_box_thickness = int(load_yaml_scalar(config_path, "mode2_box_thickness", "3").strip())
+    except ValueError:
+        mode2_box_thickness = 3
     raise_process_priority()
     if state_dir is not None and review_snapshot_enabled:
         try:
@@ -8201,6 +8554,9 @@ def run_interactive_mode(
         draw_calib_by_default=draw_calib_by_default,
         abnormal_hotkey=abnormal_hotkey,
         auto_offset_threshold=auto_offset_threshold,
+        checklist_style=checklist_style,
+        mode2_box_color=mode2_box_color,
+        mode2_box_thickness=mode2_box_thickness,
         recognition_red_keywords=recognition_red_keywords,
         point_name_red_keywords=point_name_red_keywords,
         point_name_end_open=point_name_end_open,

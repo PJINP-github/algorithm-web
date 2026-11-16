@@ -354,7 +354,7 @@ Document_display:
     class: upgrade
     notes: 该文件可供巡视系统配置为中广核配置PostSQL和MySQL数据库所属的站点升级所需前端
 
-  - file: sources/tools/20261103-algo_tool_x86.tar.gz
+  - file: sources/tools/20261112-algo_tool_x86.tar.gz
     desc: 离线站点-机械狗-采集-tag-初始接触版本
     class: upgrade
     notes: 该文件可供巡视系统配置对应机器狗的离线包采集工具 
@@ -988,6 +988,11 @@ Offline_Review:
   # === patch-abnormal-hotkey ===
   # 绑定异常状态快捷键（默认小键盘点 .）
   abnormal_hotkey: "."
+  # === patch-checklist-style ===
+  # classic = 原来的“核算报告”宽表样式
+  # mode2 = 分 Sheet 的统计报表样式（含原图/结果图对比）
+  checklist_style: classic
+  # === /patch-checklist-style ===
   # === patch-auto-abnormal ===
   # 自动登记异常状态总开关
   auto_abnormal:

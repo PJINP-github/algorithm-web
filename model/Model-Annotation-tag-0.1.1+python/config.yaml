@@ -1,5 +1,5 @@
 model:
-  training_note_max_rows: 3   # 需要收集的有效行数
+  training_note_max_rows: 1   # 需要收集的有效行数
   training_note:
     enabled: true
     mode: contains
@@ -17,7 +17,7 @@ model:
 
 # 其他配置保持不变
 collection:
-  max_pages: 1
+  max_pages: 3
 
 task_filter:
   enabled: false
