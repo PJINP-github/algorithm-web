@@ -507,8 +507,3 @@ auto_abnormal:
   auto_offset_threshold: 0.8        # 当 map@50 < 0.8 时，自动登记“偏移”
   # auto_blur_threshold: 0.5        # 预留：以后可能加的模糊自动登记
   # auto_cover_threshold: 0.3       # 预留：以后可能加的遮掩自动登记
-
-# 清单导出样式：classic 为老版核算报告，mode2 为分 Sheet 的统计报表
-checklist_style: mode2
-mode2_box_color: "#1F84DD"
-mode2_box_thickness: 5

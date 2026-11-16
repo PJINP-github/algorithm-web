@@ -330,13 +330,18 @@ def append_record(ws, info: dict, project_name: str, copied_images: list[Path]) 
     """同一 sheet 内同一 项目+站点 只保留一行：存在则覆盖，不存在则追加。"""
     project = (project_name or info["station_name"]).strip()
     station = info["station_name"].strip()
+    target_row = find_existing_row(ws, project, station)   # <-- 补上这一行
 
-    target_row = find_existing_row(ws, project, station)
     if target_row is None:
         target_row = 2
+        # 优先复用“序号已写、但项目/站点为空”的残留行，避免在表中留下莫名空行
         while ws.cell(target_row, 1).value is not None:
+            if ws.cell(target_row, 2).value is None and ws.cell(target_row, 3).value is None:
+                break  # 复用该残留行，原序号保留
             target_row += 1
-        ws.cell(target_row, 1, target_row - 1)
+        else:
+            # 走到真正的空行，写入序号
+            ws.cell(target_row, 1, target_row - 1)
 
     ws.cell(target_row, 2, project)
     ws.cell(target_row, 3, station)
