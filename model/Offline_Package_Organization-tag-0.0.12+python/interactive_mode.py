@@ -4047,6 +4047,54 @@ def load_yaml_scalar(config_path: Path, key: str, default: str = "") -> str:
     return default
 
 
+def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
+    """读取 checklist_image_compress 嵌套配置块（清单图片压缩设置）。
+
+    返回 dict，包含 enabled / algorithm / quality / max_side 四个键；
+    配置缺失或解析失败时返回内置默认值，保证向后兼容。
+    """
+    defaults: dict[str, object] = {
+        "enabled": True,
+        "algorithm": "jpeg",
+        "quality": 82,
+        "max_side": 1600,
+    }
+    if not config_path.exists():
+        return defaults
+    section = "checklist_image_compress"
+    section_pattern = re.compile(rf"^\s*{re.escape(section)}\s*:\s*(.*?)\s*$", re.IGNORECASE)
+    item_pattern = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
+    inside = False
+    parsed: dict[str, str] = {}
+    for raw_line in config_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        if section_pattern.match(line):
+            inside = True
+            continue
+        if inside:
+            item_match = item_pattern.match(line)
+            if item_match:
+                parsed[item_match.group(1).lower()] = strip_yaml_scalar(item_match.group(2))
+            else:
+                inside = False
+    result = dict(defaults)
+    if "enabled" in parsed:
+        result["enabled"] = str(parsed["enabled"]).strip().lower() in ("1", "true", "yes", "on")
+    if parsed.get("algorithm"):
+        result["algorithm"] = str(parsed["algorithm"]).strip().lower()
+    try:
+        result["quality"] = max(1, min(100, int(float(parsed["quality"]))))
+    except (KeyError, TypeError, ValueError):
+        pass
+    try:
+        result["max_side"] = max(200, int(float(parsed["max_side"])))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return result
+
+
 def load_yaml_list(config_path: Path, key: str, keep_empty: bool = False) -> list[str]:
     if not config_path.exists():
         return []
@@ -6424,6 +6472,8 @@ class ReviewSession:
         except ImportError as exc:
             raise RuntimeError("生成 mode2 清单需要 openpyxl, Pillow, opencv-python 和 numpy") from exc
 
+        compress_cfg = load_checklist_image_compress(self.config_path)
+
         workbook_path = nonconflicting_path(self.output_root / f"{dated_attachment_output_stem(self.input_package)}-清单.xlsx")
         wb = Workbook()
         
@@ -6541,6 +6591,35 @@ class ReviewSession:
         r = 11
         temp_img_dir = self.temp_root / "mode2_imgs"
         temp_img_dir.mkdir(parents=True, exist_ok=True)
+        def _compress_for_excel(src: Path, stem: str) -> Path:
+            """把图片重新编码为体积更小的 JPEG，供嵌入 Excel。
+
+            Excel 单元格只按固定尺寸渲染，原图无需保留大分辨率；
+            质量/分辨率适度降低后，肉眼无差别，xlsx 媒体体积可大幅减小。
+            enabled=false 时原样返回，不做压缩。
+            """
+            if not compress_cfg.get("enabled", True):
+                return src
+            try:
+                algorithm = str(compress_cfg.get("algorithm", "jpeg")).lower()
+                if algorithm == "webp":
+                    dst = temp_img_dir / f"{stem}.webp"
+                else:
+                    dst = temp_img_dir / f"{stem}.jpg"
+                with PILImage.open(src) as im:
+                    im = im.convert("RGB")
+                    max_side = int(compress_cfg.get("max_side", 1600))
+                    if max(im.size) > max_side:
+                        im.thumbnail((max_side, max_side), PILImage.LANCZOS)
+                    quality = int(compress_cfg.get("quality", 82))
+                    if algorithm == "webp":
+                        im.save(dst, format="WEBP", quality=quality, optimize=True)
+                    else:
+                        im.save(dst, format="JPEG", quality=quality, optimize=True)
+                return dst
+            except Exception:
+                return src
+
         
         for seq, (algo_type, item) in enumerate(all_items, 1):
             image_name = str(item.get("imageName") or "").strip()
@@ -6602,7 +6681,8 @@ class ReviewSession:
             
             if orig_path and orig_path.is_file():
                 try:
-                    img_obj = ExcelImage(orig_path)
+                    comp_path = _compress_for_excel(orig_path, f"orig_{seq}")
+                    img_obj = ExcelImage(comp_path)
                     img_obj.width = img_w
                     img_obj.height = img_h
                     sheet.add_image(img_obj, f"G{r}")
@@ -6613,7 +6693,8 @@ class ReviewSession:
             res_src = self.image_tree / algo_type / image_name
             if res_src.is_file():
                 try:
-                    img_obj = ExcelImage(res_src)
+                    comp_path = _compress_for_excel(res_src, f"res_{seq}")
+                    img_obj = ExcelImage(comp_path)
                     img_obj.width = img_w
                     img_obj.height = img_h
                     sheet.add_image(img_obj, f"H{r}")

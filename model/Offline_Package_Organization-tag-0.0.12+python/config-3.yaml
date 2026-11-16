@@ -498,3 +498,17 @@ auto_abnormal:
 checklist_style: mode2
 mode2_box_color: "#1F84DD"
 mode2_box_thickness: 5
+
+# === patch-checklist-image-compress ===
+# 清单.xlsx 中嵌入图片（原图、推理图）的压缩设置。
+# 仅对 mode2 导出的清单.xlsx 生效；classic 样式不嵌入原图/推理图，不受影响。
+checklist_image_compress:
+  # 1. 是否采用压缩：true=启用压缩（推荐），false=保留原图嵌入（体积更大但画质原样）
+  enabled: true
+  # 2. 压缩算法：当前支持 jpeg（Excel 兼容性最好，其它取值会回退到 jpeg）
+  algorithm: jpeg
+  # 3. 压缩程度：1-100，数字越大质量越高、体积越大；建议 70-90
+  quality: 82
+  # 附加：最大边长（像素），超过则先等比缩放；Excel 单元格仅按固定尺寸显示，1600 已足够
+  max_side: 1600
+# === /patch-checklist-image-compress ===
