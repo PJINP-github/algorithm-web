@@ -144,6 +144,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="M/H 模式原始上传包路径，用于计算稳定的审核快照指纹",
     )
+    parser.add_argument(
+        "--device-config",
+        type=Path,
+        default=None,
+        help="M/H 模式设备配置清单 xlsx（门户随压缩包一并上传），用于显示设备点位名称",
+    )
     return parser.parse_args()
 
 
@@ -755,18 +761,75 @@ def match_keyword(recognition: Any, keywords: list[str]) -> int | None:
     return None
 
 
+# === patch-cluster-mask-target-prefix ===
+# 含 detail_*.zip 的包，识别结果是「第N个目标:xxx」或「{N.xxx}」这种带序号/目标的文本。
+# 聚合时只看 xxx（序号、目标标识都不参与比较），显示仍保留原文本。
+_TARGET_SEGMENT_RE = re.compile(
+    r"^[{\[（(【]?\s*第\s*\d+\s*个目标\s*[:：]\s*(.+?)\s*[}\]）)】]?$"
+)
+# 序号前缀：「1.红灯亮」「{2.灯灭}」。序号后必须紧跟非数字，
+# 避免把「1.5米」「00.00」这类读数误当成序号剥掉。分隔符只认点号，
+# 避免与多段文本的「、」分隔冲突。
+_ENUM_SEGMENT_RE = re.compile(
+    r"^[{\[（(【]?\s*\d{1,3}\s*[.．]\s*(?!\d)(.+?)\s*[}\]）)】]?$"
+)
+# 多段分隔：逗号/分号/顿号，以及相邻花括号「}{」。
+_TARGET_SPLIT_RE = re.compile(r"\s*(?:[,，、;；]|\}\s*[\{【])\s*")
+
+
+def _mask_segment_prefix(segment: str) -> str:
+    """逐层剥掉「第N个目标:」「{N.}」前缀，返回核心识别文本。"""
+    text = segment.strip()
+    for _ in range(3):
+        matched = _TARGET_SEGMENT_RE.match(text) or _ENUM_SEGMENT_RE.match(text)
+        if not matched:
+            break
+        inner = matched.group(1).strip()
+        if not inner or inner == text:
+            break
+        text = inner
+    return text
+
+
+def mask_target_prefix(value: Any) -> str:
+    """把「第1个目标:红灯亮」「{1.红灯亮}」压成「红灯亮」，用于聚合键；无前缀时原样返回。
+
+    多目标文本（「第1个目标:红灯亮, 第2个目标:灯灭」）按分隔符逐段屏蔽，
+    得到「红灯亮, 灯灭」，保证序号不同但内容相同的图片聚到一起。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    segments = [segment.strip() for segment in _TARGET_SPLIT_RE.split(text)]
+    masked: list[str] = []
+    for segment in segments:
+        if not segment:
+            continue
+        masked.append(_mask_segment_prefix(segment))
+    return ", ".join(masked) if masked else text
+# === /patch-cluster-mask-target-prefix ===
+
+
 def sort_images_by_config(
     images: list[dict[str, Any]],
     keywords: list[str],
     empty_recognition_last: bool,
     cluster_by_recognition: bool,
+    cluster_key_of: Any = None,
 ) -> list[dict[str, Any]]:
+    """按配置排序；cluster_key_of 可选，用于给「聚合」换一个比较键（显示不受影响）。"""
     recognition_order: dict[str, int] = {}
     decorated: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for original_order, item in enumerate(images):
         recognition_text = str(item.get("recognition") or "").strip()
-        if recognition_text not in recognition_order:
-            recognition_order[recognition_text] = len(recognition_order)
+        # 聚合键：默认就是 recognition 原文；传入 cluster_key_of 时用自定义键（不写回数据）。
+        cluster_text = (
+            str(cluster_key_of(item) or "").strip()
+            if cluster_key_of is not None
+            else recognition_text
+        )
+        if cluster_text not in recognition_order:
+            recognition_order[cluster_text] = len(recognition_order)
         keyword_index = match_keyword(item.get("recognition"), keywords)
         decorated.append(
             (
@@ -774,7 +837,7 @@ def sort_images_by_config(
                     keyword_index is not None
                     or (empty_recognition_last and not recognition_text),
                     keyword_index if keyword_index is not None else -1,
-                    recognition_order[recognition_text] if cluster_by_recognition else -1,
+                    recognition_order[cluster_text] if cluster_by_recognition else -1,
                     original_order,
                 ),
                 item,
@@ -789,7 +852,9 @@ def sort_accuracy_by_config(
     keywords: list[str],
     empty_recognition_last: bool,
     cluster_by_recognition: bool,
+    cluster_key_resolver: Any = None,
 ) -> None:
+    """cluster_key_resolver(algo_type, item) -> 聚合键；仅影响聚合，不改 recognition。"""
     statistics = accuracy.get("data", {}).get("statistic")
     if not isinstance(statistics, list):
         raise ValueError("accuracy.json 缺少 data.statistic 数组")
@@ -801,11 +866,18 @@ def sort_accuracy_by_config(
             raise ValueError(f"imagesData 不是数组: {stat.get('algoType', '')}")
         if any(not isinstance(item, dict) for item in images):
             raise ValueError(f"imagesData 条目不是对象: {stat.get('algoType', '')}")
+        algo_type = str(stat.get("algoType") or "")
+        cluster_key_of = (
+            (lambda item, _algo=algo_type: cluster_key_resolver(_algo, item))
+            if cluster_key_resolver is not None
+            else None
+        )
         stat["imagesData"] = sort_images_by_config(
             images,
             keywords=keywords,
             empty_recognition_last=empty_recognition_last,
             cluster_by_recognition=cluster_by_recognition,
+            cluster_key_of=cluster_key_of,
         )
 
 
@@ -1620,6 +1692,7 @@ def main() -> int:
                 database_path=database_path,
                 state_dir=args.state_dir,
                 source_package=args.source_package,
+                device_config_path=args.device_config,
             )
 
         no_split = args.no_split or mode == "y"

@@ -4,9 +4,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import logging
+import re
 import sqlite3
+import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 VALID_AUDIT_STATUSES = (1, 2, 3)
@@ -395,7 +397,7 @@ class AnnotationDatabase:
             f"""
             SELECT 1
             FROM {_quote_identifier(INDEX_TABLE)}
-            WHERE station_sn = ?
+            WHERE station_sn = ? COLLATE NOCASE
             """,
             (station_sn,),
         ).fetchone()
@@ -405,20 +407,36 @@ class AnnotationDatabase:
         self,
         accuracy: dict[str, Any],
         skip_statuses: tuple[int, ...] = (),
+        recognition_variants: Callable[[str, dict[str, Any]], list[str]] | None = None,
     ) -> int:
-        """Apply exact pointCode + recognition matches and move them to the end."""
+        """Apply pointCode + recognition matches and move them to the end.
+
+        recognition_variants 用于含 detail_*.zip 的包：accuracy.json 里的
+        recognition 往往只是占位符（如 ok），真实识别文本在 detail.json；
+        历史库里两种口径都可能存在，故按「原始 / detail / 屏蔽第N个目标前缀」
+        三种写法一起比较，避免历史一轮做过却匹配不上。
+        """
         station_sn = find_metadata_value(accuracy, "stationSN")
         if not station_sn:
             return 0
 
-        records = self.get_station(station_sn)
+        records, resolved_sn = self._station_records(station_sn)
+        if resolved_sn and resolved_sn != station_sn:
+            logging.info(
+                "m/h 模式历史库站点匹配: accuracy.stationSN=%s → 使用子表 %s",
+                station_sn,
+                resolved_sn,
+            )
         applied = 0
+        missing_points = 0
+        text_mismatch = 0
         for statistic in accuracy.get("data", {}).get("statistic", []):
             if not isinstance(statistic, dict):
                 continue
             images = statistic.get("imagesData")
             if not isinstance(images, list):
                 continue
+            algo_type = _text(statistic.get("algoType"))
 
             confirmed: list[Any] = []
             unconfirmed: list[Any] = []
@@ -431,10 +449,16 @@ class AnnotationDatabase:
                 if _audit_status(item.get("auditStatus")) == 0:
                     point_code = _text(item.get("pointCode"))
                     record = records.get(point_code)
-                    if record and record.audit_status in skip_statuses:
+                    if record is None:
+                        missing_points += 1
+                    elif record.audit_status in skip_statuses:
                         record = None
-                    if record and record.recognition != _text(item.get("recognition")):
+                    elif not _recognition_matches(
+                        record.recognition,
+                        _recognition_candidates(item, algo_type, recognition_variants),
+                    ):
                         record = None
+                        text_mismatch += 1
 
                 if record is None:
                     unconfirmed.append(item)
@@ -448,7 +472,56 @@ class AnnotationDatabase:
                 statistic["imagesData"] = unconfirmed + confirmed
                 _recompute_statistic(statistic)
 
+        if text_mismatch or missing_points:
+            logging.info(
+                "m/h 模式历史匹配明细: 站点 %s，复用 %d，点位未收录 %d，识别文本不一致 %d",
+                resolved_sn,
+                applied,
+                missing_points,
+                text_mismatch,
+            )
         return applied
+
+    def _station_records(
+        self,
+        station_sn: str,
+    ) -> tuple[dict[str, AnnotationRecord], str]:
+        """按 stationSN 取历史记录，必要时做一次无歧义的后缀/前缀兼容。"""
+        records = self.get_station(station_sn)
+        if records:
+            return records, station_sn
+
+        # 只有「该 stationSN 在库里根本不存在」时才尝试前缀兼容；
+        # 表存在但为空说明这站确实没有历史，不能拿兄弟站的数据顶上。
+        indexed = {name.casefold() for name in self.station_names()}
+        if _text(station_sn).casefold() in indexed:
+            return {}, station_sn
+
+        for candidate in self._station_candidates(station_sn):
+            candidate_records = self.get_station(candidate)
+            if candidate_records:
+                return candidate_records, candidate
+        return {}, station_sn
+
+    def _station_candidates(self, station_sn: str) -> list[str]:
+        """stationSN 只差「-序号」后缀时，返回唯一的候选子表名（多处命中则放弃）。"""
+        station_sn = _text(station_sn)
+        if not station_sn:
+            return []
+        names = self.station_names()
+        prefix = station_sn.rsplit("-", 1)[0] if "-" in station_sn else station_sn
+        base = station_sn if "-" in station_sn else f"{station_sn}-"
+        matches = [
+            name
+            for name in names
+            if name.casefold() != station_sn.casefold()
+            and (
+                name.casefold().startswith(f"{prefix.casefold()}-")
+                if "-" in station_sn
+                else name.casefold().startswith(base.casefold())
+            )
+        ]
+        return matches if len(matches) == 1 else []
 
     def upsert_marked_accuracy(
         self,
@@ -516,6 +589,97 @@ def find_metadata_value(value: Any, target_key: str) -> str:
 
 def _text(value: Any) -> str:
     return "" if value is None else str(value).strip()
+
+
+# === patch-history-recognition-match ===
+# 含 detail_*.zip 的包，accuracy.json 的 recognition 常常只是占位符（如 ok / 空），
+# 真实识别文本来自 detail.json（「第N个目标:xxx」）。历史库写入时的口径可能不同，
+# 因此匹配时把三种写法都算作候选：原始文本、detail 文本、屏蔽「第N个目标:」后的文本。
+_TARGET_SEGMENT_RE = re.compile(
+    r"^[{\[（(]?\s*第\s*\d+\s*个目标\s*[:：]\s*(.+?)\s*[}\]）)]?$"
+)
+_TARGET_SPLIT_RE = re.compile(r"\s*[,，、;；]\s*")
+# 识别结果前面的序号（「1.正常」「2、合闸」）。要求序号后紧跟非数字，
+# 避免把「00.00」「1.5」这类读数误当成序号剥掉。
+_ENUM_PREFIX_RE = re.compile(r"^\d{1,2}\s*[.．、,，)）:：]\s*(?=\D)")
+# 不同算法版本/不同轮次对「无异常」的写法，视为同一结果。
+_NORMAL_ALIASES = {"正常", "未发现异常", "无异常", "没有异常", "一切正常"}
+_NORMAL_MARKER = "\x00normal"
+
+
+def _compact_text(value: Any) -> str:
+    """NFKC 归一（全角转半角）后去掉全部空白并统一大小写，用于比较。"""
+    text = _text(value)
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFKC", text)
+    return re.sub(r"\s+", "", text).casefold()
+
+
+def mask_target_prefix_for_match(value: Any) -> str:
+    """把「第1个目标:红灯亮」压成「红灯亮」，多目标文本逐段处理。"""
+    text = _text(value)
+    if not text:
+        return ""
+    parts: list[str] = []
+    for segment in _TARGET_SPLIT_RE.split(text):
+        segment = segment.strip()
+        if not segment:
+            continue
+        matched = _TARGET_SEGMENT_RE.match(segment)
+        parts.append(matched.group(1) if matched else segment)
+    return ", ".join(parts) if parts else text
+
+
+def _recognition_match_keys(value: Any) -> set[str]:
+    text = _text(value)
+    keys: set[str] = set()
+    variants = (
+        text,
+        mask_target_prefix_for_match(text),
+        text.strip("{}[]（）() "),
+    )
+    for variant in variants:
+        compact = _compact_text(variant)
+        if not compact:
+            continue
+        compact = _ENUM_PREFIX_RE.sub("", compact)
+        if not compact:
+            continue
+        keys.add(compact)
+        if compact in _NORMAL_ALIASES:
+            keys.add(_NORMAL_MARKER)
+    return keys
+
+
+def _recognition_matches(record_value: Any, candidates: list[str]) -> bool:
+    stored_keys = _recognition_match_keys(record_value)
+    if not stored_keys:
+        # 历史值本身为空时，只与空结果匹配（保持原有行为）
+        return not any(_text(candidate) for candidate in candidates)
+    for candidate in candidates:
+        if stored_keys & _recognition_match_keys(candidate):
+            return True
+    return False
+
+
+def _recognition_candidates(
+    item: dict[str, Any],
+    algo_type: str,
+    resolver: Callable[[str, dict[str, Any]], list[str]] | None,
+) -> list[str]:
+    values = [_text(item.get("recognition"))]
+    if resolver is not None:
+        try:
+            extra = resolver(algo_type, item) or []
+        except Exception:  # noqa: BLE001 - 历史匹配失败不应中断审核
+            logging.debug("识别文本候选解析失败", exc_info=True)
+            extra = []
+        if isinstance(extra, str):
+            extra = [extra]
+        values.extend(_text(value) for value in extra)
+    return values
+# === /patch-history-recognition-match ===
 
 
 def _valid_station_sn(station_sn: str) -> bool:

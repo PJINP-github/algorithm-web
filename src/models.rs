@@ -53,6 +53,14 @@ pub struct SessionUser {
     pub role: String,
 }
 
+#[derive(serde::Serialize, Clone, Default)]
+pub struct JobProgress {
+    pub done: u64,
+    pub total: u64,
+    #[serde(default)]
+    pub label: String,
+}
+
 #[derive(serde::Serialize, Clone)]
 pub struct JobInfo {
     pub id: String,
@@ -63,6 +71,8 @@ pub struct JobInfo {
     pub log: String,
     pub exit_code: Option<i32>,
     pub generated_files: Vec<FileInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opened_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,6 +183,46 @@ pub struct UploadResponse {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<UploadedFileEntry>,
+    // === patch-offline-device-match ===
+    // 离线包上传后立即给出「变电站名称 ↔ 压缩包」核对结果，供前端写入日志。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_match: Option<DeviceMatchReport>,
+}
+
+/// 设备配置清单与离线包的核对结果（portal 上传后即时生效，不影响任务执行）。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct DeviceMatchReport {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub xlsx: String,
+    #[serde(default)]
+    pub stations: Vec<String>,
+    #[serde(default)]
+    pub station_text: String,
+    #[serde(default)]
+    pub rows: i64,
+    #[serde(default)]
+    pub packages: Vec<DeviceMatchPackage>,
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct DeviceMatchPackage {
+    pub package: String,
+    #[serde(default)]
+    pub station: String,
+    #[serde(default)]
+    pub matched: Option<bool>,
+    /// 点位总数与 accuracy.json 中 pointName 为空的点位数：用于上传时提示缺名称。
+    #[serde(default, rename = "pointTotal")]
+    pub point_total: i64,
+    #[serde(default, rename = "pointNameEmpty")]
+    pub point_name_empty: i64,
+    /// 包内是否含 detail_*.zip：只有这类包才允许用设备配置清单补点位名称。
+    #[serde(default, rename = "hasDetail")]
+    pub has_detail: bool,
 }
 
 #[derive(serde::Serialize, Clone)]

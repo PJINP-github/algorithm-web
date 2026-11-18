@@ -55,6 +55,9 @@ const state = {
     truenoMode: localStorage.getItem("portal_trueno_mode") || "auto",
     truenoInferenceMode: "local",
     truenoSelection: null,
+    /* 导入目录（批量推理）：{batch, root, folders:[{folder, ability, saved}], skipped, images, rootPath} */
+    truenoBatch: null,
+    jobProgress: null,
     startingAction: false,
     codes: [],
     adminJobs: [],
@@ -268,9 +271,19 @@ function configuredLogVisualLines() {
     return Math.min(200, Math.max(1, Math.round(lines || 19)));
 }
 
+/* 有进度条时把日志区行数缩到 2/3（少 1/3），把纵向空间让给推理结果。 */
+function compactLogVisualLines() {
+    return Math.max(3, Math.round(state.logVisualLines * 2 / 3));
+}
+
+function effectiveLogVisualLines() {
+    return state.jobProgress ? compactLogVisualLines() : state.logVisualLines;
+}
+
 function applyLogDisplaySettings() {
-    document.documentElement.style.setProperty("--job-log-lines", String(state.logVisualLines));
-    document.documentElement.style.setProperty("--job-log-height", `calc(${(state.logVisualLines * 1.55).toFixed(2)}em + 26px)`);
+    const lines = effectiveLogVisualLines();
+    document.documentElement.style.setProperty("--job-log-lines", String(lines));
+    document.documentElement.style.setProperty("--job-log-height", `calc(${(lines * 1.55).toFixed(2)}em + 26px)`);
 }
 
 function renderPanel() {
@@ -694,10 +707,11 @@ function renderTruenoPanel() {
     $("#workspace-panel").innerHTML = `
         <div class="section-head">
             <h2>模型推理</h2>
-            <p class="status-line" id="status-line">选择图片和模型后开始单图推理。</p>
+            <p class="status-line" id="status-line">单图推理选图片，或「导入目录」按算法 id 就地批量推理（不上传，统计表与结果文件夹写入该目录）。</p>
         </div>
         <div class="tool-row trueno-toolbar">
             ${uploadControl(".jpg,.jpeg,.png,.webp,.bmp", "导入图片")}
+            ${truenoDirectoryControl()}
             <button type="button" id="trueno-mode-button" class="trueno-mode-button"></button>
             ${truenoModelControl()}
             <button type="button" class="primary" id="trueno-infer-button">模型推理</button>
@@ -713,6 +727,8 @@ function renderTruenoPanel() {
         </div>
     `;
     $("#upload-file").addEventListener("change", uploadFile);
+    $("#trueno-directory-button").addEventListener("click", pickTruenoDirectory);
+    $("#trueno-directory-input").addEventListener("change", importTruenoDirectory);
     updateTruenoModeButton();
     $("#trueno-mode-button").addEventListener("click", cycleTruenoMode);
     updateTruenoInferenceButton();
@@ -1621,6 +1637,10 @@ function renderTruenoResult() {
         panel.innerHTML = "";
         return;
     }
+    if (result.batch) {
+        renderTruenoBatchResult(panel, result);
+        return;
+    }
     const categories = Array.isArray(result.categories)
         ? result.categories
         : (Array.isArray(result.detections) ? result.detections : []);
@@ -1674,6 +1694,82 @@ function renderTruenoResult() {
     `;
 }
 
+function renderTruenoBatchResult(panel, result) {
+    const abilities = Array.isArray(result.abilities) ? result.abilities : [];
+    const rows = abilities.map(item => {
+        const folder = item.folder || item.ability || "";
+        const total = Number(item.images) || 0;
+        const detected = Number(item.detected) || 0;
+        const undetected = Number(item.undetected) || 0;
+        const failed = Number(item.failed) || 0;
+        const error = String(item.error || "");
+        const badge = error
+            ? `<span class="trueno-result-confidence">跳过</span>`
+            : `<span class="trueno-result-confidence">${detected}/${total}</span>`;
+        const detail = error
+            ? escapeHtml(error)
+            : `未检出 ${undetected}${failed ? ` · 失败 ${failed}` : ""}${item.onnx ? " · onnx" : ""}`;
+        return `
+            <div class="trueno-result-row">
+                <span class="trueno-result-key" title="${escapeHtml(folder)}">${escapeHtml(folder)}</span>
+                <strong class="trueno-result-value" title="${escapeHtml(detail)}">${escapeHtml(detail)}</strong>
+                ${badge}
+            </div>
+        `;
+    }).join("");
+    const skipped = Array.isArray(result.skipped) ? result.skipped : [];
+    const exportDir = String(result.export_dir || "");
+    const exportName = exportDir.split(/[\\/]/).filter(Boolean).pop() || "";
+    const exportDetected = Number(result.export_detected) || 0;
+    const exportUndetected = Number(result.export_undetected) || 0;
+    const inPlace = Boolean(result.in_place);
+    const localDir = String(result.local_dir || "");
+    const xlsxCount = (result.xlsx_files || []).length;
+    const targetText = inPlace
+        ? `结果已写入 ${escapeHtml(result.dir_path || localDir)}`
+        : "结果已写入目标目录";
+    const filesText = [
+        xlsxCount ? "推理统计_日期.xlsx" : "",
+        exportName
+            ? `${escapeHtml(exportName)}（已检出 ${exportDetected} / 未检出 ${exportUndetected}）`
+            : "",
+    ].filter(Boolean).join("、");
+    panel.classList.remove("hidden");
+    panel.innerHTML = `
+        <div class="trueno-result-head">
+            <strong>批量推理结果</strong>
+            <span>已检出 ${Number(result.detected) || 0} · 未检出 ${Number(result.undetected) || 0} · 失败 ${Number(result.failed) || 0}</span>
+        </div>
+        <div class="trueno-result-list">${rows || `<div class="trueno-result-empty">没有可展示的算法目录。</div>`}</div>
+        ${skipped.length ? `<p class="trueno-result-desc">已跳过非算法目录：${escapeHtml(skipped.slice(0, 8).join("、"))}${skipped.length > 8 ? "…" : ""}</p>` : ""}
+        <p class="trueno-result-desc">${targetText}（目标目录根下：${filesText || "无产出"}）</p>
+        ${exportName ? `<p class="trueno-result-desc">${escapeHtml(exportName)}/ 下分「已检出」「未检出」两个文件夹，按算法类别归档，图片以其结果摘要命名。</p>` : ""}
+        <div class="trueno-batch-actions">
+            <button type="button" id="trueno-batch-open">打开目录</button>
+            ${exportName ? `<button type="button" id="trueno-batch-export">打开结果文件夹</button>` : ""}
+        </div>
+    `;
+    const openFolder = async (sub) => {
+        const body = inPlace
+            ? { dir: localDir, sub: sub || "" }
+            : { batch: result.batch, folder: result.folder || "", sub: sub || "" };
+        const response = await api("/api/trueno/open-batch", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }).catch(() => null);
+        const payload = response ? await response.json().catch(() => ({})) : {};
+        setStatus(payload.message || "已请求打开目录。");
+    };
+    const openButton = panel.querySelector("#trueno-batch-open");
+    if (openButton) {
+        openButton.addEventListener("click", () => openFolder(""));
+    }
+    const exportButton = panel.querySelector("#trueno-batch-export");
+    if (exportButton) {
+        exportButton.addEventListener("click", () => openFolder(exportName));
+    }
+}
+
 function zoomTruenoImage(event) {
     const canvas = $("#trueno-image-canvas");
     if (!canvas || canvas.classList.contains("empty")) return;
@@ -1711,12 +1807,22 @@ function renderTools() {
     } else if (state.activeModel === "annotation") {
         row.innerHTML = `<span class="hint">标注任务通过后台浏览器采集和处理，不需要上传文件。</span>`;
     } else {
-        const accept = state.activeModel === "log" ? ".txt" : ".zip";
+        // 离线包模块：一次可导入 1 个 zip + 1 个 xlsx（设备配置清单）
+        const accept = state.activeModel === "log"
+            ? ".txt"
+            : state.activeModel === "offline"
+                ? ".zip,.xlsx,.xlsm"
+                : ".zip";
         const multi = state.activeModel === "offline";
+        // 离线包不显示说明文字；多选与设备配置清单的口径放到上传按钮的 title 里
+        const uploadTitle = multi
+            ? "可一次选择多个 zip（自动合并）+ 1 个 xlsx 设备配置清单"
+            : "";
+        const hint = uploadHint(state.activeModel);
         row.innerHTML = `
-            ${uploadControl(accept, "上传", multi)}
+            ${uploadControl(accept, "上传", multi, uploadTitle)}
             <span class="selected-file" id="selected-file-name">${selectedUploadLabel()}</span>
-            <span class="hint">${uploadHint(state.activeModel)}</span>
+            ${hint ? `<span class="hint">${hint}</span>` : ""}
             ${state.activeModel === "offline" ? offlineConfigControl() : ""}
         `;
     }
@@ -1732,17 +1838,344 @@ function renderTools() {
     }
 }
 
-function uploadControl(accept, label = "上传", multiple = false) {
+function uploadControl(accept, label = "上传", multiple = false, title = "") {
     return `
-        <label class="upload-label-button">
+        <label class="upload-label-button"${title ? ` title="${title}"` : ""}>
             ${label}
             <input type="file" id="upload-file" accept="${accept}" ${multiple ? 'multiple' : ''}>
         </label>
     `;
 }
 
+/* 本地部署：「导入目录」直接弹系统文件夹选择框，就地推理、不上传任何文件；
+   远程访问（或系统窗口不可用）时才露出「选择目录」走浏览器上传兜底。 */
+function truenoDirectoryControl() {
+    return `
+        <button type="button" class="upload-label-button" id="trueno-directory-button"
+                title="选择算法目录（子文件夹名=算法类别），就地批量推理，不上传文件">导入目录</button>
+        <label class="upload-label-button hidden" id="trueno-directory-fallback">
+            选择目录
+            <input type="file" id="trueno-directory-input" webkitdirectory directory multiple
+                   accept=".jpg,.jpeg,.png,.bmp,.webp">
+        </label>
+    `;
+}
+
+/* 本机「导入目录」：直接选目录并登记为就地推理目录（不复制、不上传）。
+   系统窗口不可用时可粘贴本机路径；远程访问才回退到浏览器上传。 */
+async function pickTruenoDirectory() {
+    if (!state.truenoCatalog && !(await loadTruenoCatalog())) {
+        setStatus("读取算法目录失败，无法匹配算法 id。");
+        return;
+    }
+    const ids = truenoAbilityIds();
+    if (!ids.length) {
+        setStatus("算法目录为空，无法批量推理。");
+        return;
+    }
+    setStatus("请在弹出的窗口中选择批量推理目录（子文件夹名 = 算法类别）…");
+    let picked = await requestTruenoPick({});
+    if (picked.ok) {
+        applyLocalTruenoDirectory(picked.payload, ids);
+        return;
+    }
+    if (picked.cancelled) {
+        setStatus("已取消选择目录。");
+        return;
+    }
+    // 选择框弹不出来（如被策略拦截）：允许直接粘贴本机目录路径
+    const manual = window.prompt(
+        `${picked.message || "无法弹出系统目录选择框"}\n请输入本机目录的完整路径：`,
+        ""
+    );
+    if (manual && manual.trim()) {
+        picked = await requestTruenoPick({ path: manual.trim() });
+        if (picked.ok) {
+            applyLocalTruenoDirectory(picked.payload, ids);
+            return;
+        }
+        setStatus(picked.message || "目录不可用，请重新选择。");
+        return;
+    }
+    const fallback = $("#trueno-directory-fallback");
+    if (fallback) {
+        // 异步等待后程序化点击可能失去用户激活，改为把兜底按钮露出来让用户自己点
+        fallback.classList.remove("hidden");
+        setStatus(`${picked.message || "无法就地选择目录"}，请点击「选择目录」上传目录。`);
+        return;
+    }
+    setStatus(picked.message || "导入目录失败。");
+}
+
+async function requestTruenoPick(body) {
+    const response = await api("/api/trueno/pick-batch-dir", {
+        method: "POST",
+        body: JSON.stringify(body || {}),
+    }).catch(() => null);
+    const payload = response ? await response.json().catch(() => ({})) : {};
+    return {
+        ok: Boolean(response && response.ok && payload.success && payload.local_path),
+        cancelled: Boolean(payload.cancelled),
+        message: String(payload.message || ""),
+        payload,
+    };
+}
+
+function applyLocalTruenoDirectory(payload, ids) {
+    const folders = Array.isArray(payload.folders) ? payload.folders : [];
+    const matched = [];
+    const skipped = [];
+    let images = 0;
+    for (const item of folders) {
+        const folder = String(item?.name || "");
+        const count = Number(item?.images) || 0;
+        const ability = matchTruenoAbility(folder, ids);
+        if (!ability) {
+            skipped.push(folder);
+            continue;
+        }
+        matched.push({ folder, ability, saved: count });
+        images += count;
+    }
+    if (!matched.length) {
+        state.truenoBatch = null;
+        resetTruenoSingleImage();
+        renderTruenoResult();
+        setStatus(
+            `所选目录下没有匹配算法 id 的子目录（共 ${folders.length} 个）`
+            + (skipped.length ? `：${skipped.slice(0, 6).join("、")}${skipped.length > 6 ? "…" : ""}` : "")
+            + "。请重新选择目录。"
+        );
+        return;
+    }
+    state.truenoBatch = {
+        local: true,
+        dir: payload.local_path || "",
+        display: payload.path || payload.local_path || "",
+        name: payload.name || "",
+        batch: "",
+        root: "",
+        folders: matched,
+        failed: [],
+        skipped,
+        skippedFiles: 0,
+        images,
+        rootPath: payload.path || "",
+    };
+    // 目录模式与单图模式互斥
+    resetTruenoSingleImage();
+    state.truenoResult = null;
+    renderTruenoResult();
+    setStatus(
+        `已选择本机目录 ${state.truenoBatch.display}：${matched.length} 个算法目录 / ${images} 张图片`
+        + (skipped.length ? `，跳过 ${skipped.length} 个非算法目录` : "")
+        + "。点击「模型推理」就地推理（不上传，统计表与结果文件夹写入该目录）。"
+    );
+}
+
+const TRUENO_IMAGE_SUFFIXES = [".jpg", ".jpeg", ".png", ".bmp", ".webp"];
+
+function truenoAbilityIds() {
+    const entries = state.truenoCatalog?.entries || [];
+    return entries.map(entry => String(entry.id || "").trim()).filter(Boolean);
+}
+
+/* 与 batch_infer.py 的 match_ability 保持一致：
+   词尾 -ator/-tor/-or/-ar 归一（isolator ↔ isolar），并容忍多出 p/mn/n/h 后缀段。 */
+function canonicalAbilityToken(token) {
+    const value = String(token || "").toLowerCase();
+    const trimmed = value.replace(/(?:ator|tor|or|ar)$/, "");
+    return trimmed || value;
+}
+
+function matchTruenoAbility(folder, ids) {
+    const name = String(folder || "").trim();
+    if (!name) return "";
+    const exact = ids.find(id => id.toLowerCase() === name.toLowerCase());
+    if (exact) return exact;
+    const parts = name.toLowerCase().split("_").filter(Boolean).map(canonicalAbilityToken);
+    for (const id of ids) {
+        const other = id.toLowerCase().split("_").filter(Boolean).map(canonicalAbilityToken);
+        if (parts.length === other.length && parts.every((token, index) => token === other[index])) {
+            return id;
+        }
+        const [shorter, longer] = parts.length <= other.length ? [parts, other] : [other, parts];
+        if (
+            longer.length - shorter.length <= 2 &&
+            shorter.every((token, index) => token === longer[index]) &&
+            longer.slice(shorter.length).every(token => ["p", "mn", "n", "h"].includes(token))
+        ) {
+            return id;
+        }
+    }
+    return "";
+}
+
+function relativeDirectoryOf(file) {
+    return String(file.webkitRelativePath || file.name || "").replace(/\\/g, "/");
+}
+
+/* 目录结构：<批次根>/<算法目录>/图片；也兼容直接选中算法目录（<算法目录>/图片）。 */
+function splitDirectoryPath(relativePath) {
+    const parts = relativePath.split("/").filter(Boolean);
+    if (parts.length < 2) return null;
+    if (parts.length === 2) {
+        return { root: "", folder: parts[0], inside: parts[1] };
+    }
+    return { root: parts[0], folder: parts[1], inside: parts.slice(2).join("/") };
+}
+
+async function importTruenoDirectory(event) {
+    const input = event.target;
+    const files = [...(input.files || [])];
+    input.value = "";
+    if (!files.length) return;
+    if (!state.truenoCatalog && !(await loadTruenoCatalog())) {
+        setStatus("读取算法目录失败，无法匹配算法 id。");
+        return;
+    }
+    const ids = truenoAbilityIds();
+    if (!ids.length) {
+        setStatus("算法目录为空，无法批量推理。");
+        return;
+    }
+
+    const groups = new Map();
+    const skippedFolders = new Set();
+    let skippedFiles = 0;
+    let root = "";
+    for (const file of files) {
+        const parts = splitDirectoryPath(relativeDirectoryOf(file));
+        if (!parts) {
+            skippedFiles += 1;
+            continue;
+        }
+        const suffix = `.${String(file.name.split(".").pop() || "").toLowerCase()}`;
+        if (!TRUENO_IMAGE_SUFFIXES.includes(suffix)) {
+            skippedFiles += 1;
+            continue;
+        }
+        const ability = matchTruenoAbility(parts.folder, ids);
+        if (!ability) {
+            skippedFolders.add(parts.folder);
+            continue;
+        }
+        if (!root) root = parts.root;
+        if (!groups.has(parts.folder)) {
+            groups.set(parts.folder, { ability, files: [] });
+        }
+        groups.get(parts.folder).files.push({ file, inside: parts.inside });
+    }
+
+    if (!groups.size) {
+        setStatus(
+            `未匹配到算法目录：已跳过 ${skippedFolders.size} 个目录`
+            + (skippedFiles ? ` / ${skippedFiles} 个非图片文件` : "")
+        );
+        return;
+    }
+
+    const batchId = `b${Date.now()}`;
+    const uploaded = [];
+    const failed = [];
+    let savedTotal = 0;
+    let index = 0;
+    for (const [folder, group] of groups) {
+        index += 1;
+        setStatus(`正在导入目录 ${index}/${groups.size}：${folder}（${group.files.length} 张）`);
+        const form = new FormData();
+        for (const item of group.files) {
+            form.append("rel", item.inside);
+            form.append("file", item.file);
+        }
+        const response = await api(
+            `/api/trueno/batch-upload?model=trueno`
+            + `&batch=${encodeURIComponent(batchId)}`
+            + `&folder=${encodeURIComponent(folder)}`,
+            { method: "POST", body: form }
+        ).catch(() => null);
+        const payload = response ? await response.json().catch(() => ({})) : {};
+        if (!response || !response.ok || payload.success === false) {
+            failed.push(`${folder}：${payload.message || "上传失败"}`);
+            continue;
+        }
+        uploaded.push({
+            folder,
+            ability: group.ability,
+            saved: payload.saved || group.files.length,
+            rootPath: payload.root_path || "",
+        });
+        savedTotal += payload.saved || group.files.length;
+    }
+
+    if (!uploaded.length) {
+        setStatus(`导入目录失败：${failed.slice(0, 2).join("；") || "没有可用的算法目录"}`);
+        return;
+    }
+
+    state.truenoBatch = {
+        batch: batchId,
+        root,
+        folders: uploaded,
+        failed,
+        skipped: [...skippedFolders],
+        skippedFiles,
+        images: savedTotal,
+        rootPath: uploaded[0]?.rootPath || "",
+    };
+    // 目录模式与单图模式互斥：清掉单图状态，避免推理时搞错输入
+    resetTruenoSingleImage();
+    state.truenoResult = null;
+    renderTruenoResult();
+    setStatus(
+        `已导入目录：${uploaded.length} 个算法目录 / ${savedTotal} 张图片`
+        + (failed.length ? `，${failed.length} 个目录上传失败` : "")
+        + (skippedFolders.size ? `，跳过 ${skippedFolders.size} 个非算法目录` : "")
+        + (skippedFiles ? `，忽略 ${skippedFiles} 个非图片文件` : "")
+        + "。点击「模型推理」开始批量推理。"
+    );
+}
+
+function resetTruenoSingleImage() {
+    state.truenoImageDataUrl = "";
+    state.truenoResult = null;
+    state.truenoPointHelpers = [];
+    state.truenoSavedPointHelpers = [];
+    state.truenoPointPage = 0;
+    state.truenoPointLastSaved = "";
+    state.truenoCalibrationPoints = [];
+    state.truenoCalibrationPolygon = null;
+    state.truenoCalibrationDrawing = false;
+    state.truenoCalibrationCursor = null;
+    state.truenoCalibrationHoverClose = false;
+    localStorage.removeItem("portal_trueno_points");
+    state.truenoPointDrawing = false;
+    state.truenoZoom = 1;
+    state.truenoZoomOrigin = { x: 50, y: 50 };
+    updateTruenoCalibrationButton();
+    renderTruenoPointPanel();
+    renderTruenoImage();
+}
+
 function selectedUploadLabel() {
-    return state.selectedUploads[state.activeModel]?.name || "未选择任务文件";
+    if (state.activeModel === "trueno" && state.truenoBatch) {
+        return `目录：${state.truenoBatch.folders.length} 个算法 / ${state.truenoBatch.images} 张`;
+    }
+    const upload = state.selectedUploads[state.activeModel];
+    if (!upload) {
+        return "未选择任务文件";
+    }
+    if (state.activeModel === "offline") {
+        const count = (upload.files && upload.files.length) || 1;
+        const zipPart = count > 1 ? `${upload.name} 等 ${count} 个压缩包` : upload.name;
+        return upload.deviceConfigName ? `${zipPart} + ${upload.deviceConfigName}` : zipPart;
+    }
+    return upload.name || "未选择任务文件";
+}
+
+function renderOfflineSelection() {
+    const label = $("#selected-file-name");
+    if (label) label.textContent = selectedUploadLabel();
 }
 
 function offlineConfigControl() {
@@ -1764,7 +2197,8 @@ function offlineConfigControl() {
 
 function uploadHint(modelId) {
     if (modelId === "log") return "日志上传到 portal_inputs，转换后在 portal_outputs 下载。";
-    if (modelId === "offline") return "离线包上传到 sources，模式输出在 output/newwrap。";
+    // 离线包：不显示说明文字（多选/设备配置清单提示见上传按钮 title）
+    if (modelId === "offline") return "";
     if (modelId === "annotation") return "标注文件上传到 Work-txt，可点文件名本机打开。";
     return "";
 }
@@ -1798,16 +2232,59 @@ function renderActions() {
     }
 }
 
+/* 离线包模块的文件类型：zip = 待处理压缩包；xlsx/xlsm = 设备配置清单。
+   一次可传多个 zip（多包合并），设备配置清单最多 1 个，其余类型直接拒绝。 */
+function offlineFileKind(name) {
+    const matched = String(name || "").toLowerCase().match(/\.([^.\\/]+)$/);
+    const ext = matched ? matched[1] : "";
+    if (ext === "zip") return "zip";
+    if (ext === "xlsx" || ext === "xlsm") return "deviceConfig";
+    return "";
+}
+
+function pickOfflineSelection(files) {
+    const zips = [];
+    const sheets = [];
+    const unknown = [];
+    for (const item of files) {
+        const kind = offlineFileKind(item.name);
+        if (kind === "zip") zips.push(item);
+        else if (kind === "deviceConfig") sheets.push(item);
+        else unknown.push(item.name);
+    }
+    if (unknown.length) {
+        return { error: `离线包工具只支持 zip 与 xlsx：${unknown.join("、")}` };
+    }
+    if (sheets.length > 1) {
+        return { error: `一次只能导入 1 个 xlsx 设备配置清单，当前选择了 ${sheets.length} 个。` };
+    }
+    if (!zips.length) {
+        return { error: "请选择要处理的压缩包 zip（可一次选择多个）。" };
+    }
+    return { zips, sheet: sheets[0] || null };
+}
+
 async function uploadFile() {
     const input = $("#upload-file");
     if (!input || !input.files.length) {
         setStatus("请选择要上传的文件。");
         return;
     }
-    const file = input.files[0];
+    let offlinePick = null;
+    if (state.activeModel === "offline") {
+        offlinePick = pickOfflineSelection([...input.files]);
+        if (offlinePick.error) {
+            setStatus(offlinePick.error);
+            input.value = "";
+            return;
+        }
+    }
+    const file = offlinePick ? offlinePick.zips[0] : input.files[0];
     const slot = $("#upload-slot");
     const slotValue = slot ? slot.value : "";
     if (state.activeModel === "trueno") {
+        // 单图模式优先：清掉已导入的目录批次，避免点「模型推理」走错分支
+        state.truenoBatch = null;
         state.truenoImageDataUrl = await readFileAsDataUrl(file);
         state.truenoResult = null;
         state.truenoPointHelpers = [];
@@ -1829,8 +2306,11 @@ async function uploadFile() {
         renderTruenoResult();
     }
     let uploadResult = null;
+    let reusedOfflineZip = null;
+    const singleOfflineZip = Boolean(offlinePick && offlinePick.zips.length === 1);
     const localPath = typeof file.path === "string" ? file.path.trim() : "";
-    if (isAbsoluteLocalPath(localPath)) {
+    // 本机复制一次只能搬一个文件；多包或选了 xlsx 时统一走 FormData 上传。
+    if (isAbsoluteLocalPath(localPath) && !(offlinePick && (offlinePick.sheet || !singleOfflineZip))) {
         setStatus("正在从本机导入文件...");
         const response = await api("/api/files/local-import", {
             method: "POST",
@@ -1847,8 +2327,9 @@ async function uploadFile() {
             };
         }
     }
-    if (!uploadResult && state.activeModel === "offline" && input.files.length === 1) {
-        // 同名文件复用：先问后端是否已有同名文件，命中则跳过 FormData 传输。
+    // 选了 xlsx 时不走客户端复用：让压缩包一起进本次上传，后端才能逐包核对站点
+    //（后端对同目录同名 zip 会直接复用磁盘文件，不会重复写盘）。
+    if (!uploadResult && state.activeModel === "offline" && singleOfflineZip && !offlinePick.sheet) {
         const checkResp = await api(
             `/api/files/check-upload?model=offline`
             + `&slot=${encodeURIComponent(slotValue)}`
@@ -1857,28 +2338,34 @@ async function uploadFile() {
         if (checkResp?.ok) {
             const check = await checkResp.json().catch(() => ({}));
             if (check.exists && check.path) {
-                uploadResult = {
-                    ok: true,
-                    result: {
-                        path: check.path,
-                        name: file.name,
-                        display_name: file.name,
-                        kind: "file",
-                        files: [{
-                            path: check.path,
-                            name: file.name,
-                            display_name: file.name,
-                        }],
-                    },
+                reusedOfflineZip = {
+                    path: check.path,
+                    name: file.name,
+                    display_name: file.name,
                 };
                 setStatus(`检测到同名离线包，已复用本地文件：${file.name}`);
                 showToast("已复用本地离线包", "success");
             }
         }
     }
+    let pendingFiles = [];
+    if (offlinePick) {
+        if (!uploadResult) {
+            // 逐个压缩包传输，xlsx 排在最后，后端据此区分「压缩包 / 设备配置清单」。
+            pendingFiles = offlinePick.zips
+                .filter(item => !(reusedOfflineZip && item.name === reusedOfflineZip.name));
+            if (offlinePick.sheet) pendingFiles.push(offlinePick.sheet);
+        }
+    } else {
+        pendingFiles = input.files.length > 1 ? [...input.files] : [file];
+    }
+    if (!uploadResult && !pendingFiles.length) {
+        // zip 已复用且没有 xlsx：无需传输
+        uploadResult = { ok: true, result: { files: [] } };
+    }
     if (!uploadResult) {
         const data = new FormData();
-        const filesToSend = input.files.length > 1 ? [...input.files] : [file];
+        const filesToSend = pendingFiles;
         for (const f of filesToSend) {
             data.append("file", f);
         }
@@ -1897,11 +2384,57 @@ async function uploadFile() {
     }
     const uploadedFiles = Array.isArray(result.files) && result.files.length
         ? result.files
-        : [{ path: result.path, name: result.display_name || result.name || result.path }];
-    const filesList = uploadedFiles.map(f => ({
+        : (result.path
+            ? [{ path: result.path, name: result.display_name || result.name || result.path }]
+            : []);
+    let filesList = uploadedFiles.map(f => ({
         path: f.path,
         name: f.display_name || f.name || f.path,
     }));
+    if (reusedOfflineZip && !filesList.some(f => offlineFileKind(f.name) === "zip")) {
+        filesList = [{ path: reusedOfflineZip.path, name: reusedOfflineZip.name }, ...filesList];
+    }
+    if (!filesList.length) {
+        setStatus("上传结果为空，请重新选择文件。");
+        input.value = "";
+        return;
+    }
+    if (state.activeModel === "offline") {
+        const zips = filesList.filter(f => offlineFileKind(f.name) === "zip");
+        const sheets = filesList.filter(f => offlineFileKind(f.name) === "deviceConfig");
+        if (!zips.length) {
+            setStatus("未收到压缩包 zip，请重新选择文件。");
+            input.value = "";
+            return;
+        }
+        const sheet = sheets[0] || null;
+        state.selectedUploads.offline = {
+            path: zips[0].path,
+            name: zips[0].name,
+            files: zips,
+            deviceConfig: sheet ? sheet.path : "",
+            deviceConfigName: sheet ? sheet.name : "",
+        };
+        renderOfflineSelection();
+        // 核对日志：后端已把「xlsx 变电站名称 ↔ 每个压缩包站点」整理成行，直接写进日志面板。
+        const match = result.device_match || null;
+        const matchLines = Array.isArray(match?.lines) ? match.lines : [];
+        const logLines = [
+            `[上传] 压缩包（${zips.length} 个）：${zips.map(item => item.name).join("、")}`,
+            ...(sheet ? [`[上传] 设备配置清单：${sheet.name}`] : []),
+            ...matchLines,
+        ];
+        state.logLines = retainLatestLogLines(logLines);
+        state.logPage = Math.max(0, buildLogPages().length - 1);
+        renderLog();
+        const stationText = match?.station_text ? `（变电站名称：${match.station_text}）` : "";
+        setStatus(sheet
+            ? `已导入 ${zips.length} 个压缩包 + 设备配置清单 ${sheet.name}${stationText}`
+            : `已导入 ${zips.length} 个压缩包：${zips.map(item => item.name).join("、")}`);
+        showToast(sheet ? "压缩包与设备配置清单已导入" : "上传完成", "success");
+        input.value = "";
+        return;
+    }
     state.selectedUploads[state.activeModel] = {
         path: filesList[0].path,
         name: filesList[0].name,
@@ -2038,7 +2571,8 @@ async function startAction(actionId) {
             }
         }
         if (state.activeModel === "trueno") {
-            state.logLines = ["等待模型推理。"];
+            state.jobProgress = null;
+            state.logLines = [state.truenoBatch ? "等待批量推理。" : "等待模型推理。"];
             state.logPage = 0;
             state.truenoResult = null;
             /* patch-trueno-hide-calibration-v3:
@@ -2206,9 +2740,19 @@ function actionInput(actionId) {
             file: files[0],
             files,
             config: configSelect ? configSelect.value : "config-3.yaml",
+            device_config: upload.deviceConfig || "",
         });
     }
     if (state.activeModel === "trueno" && actionId === "infer") {
+        // 已导入目录 → 走批量链路（服务端按 batch 分流），否则按单图推理
+        if (state.truenoBatch) {
+            return JSON.stringify({
+                batch: state.truenoBatch.batch || "",
+                dir: state.truenoBatch.dir || "",
+                folder: "",
+                inference_mode: state.truenoInferenceMode || "local",
+            });
+        }
         const upload = state.selectedUploads.trueno;
         const ability = state.truenoSelection?.ability || "";
         const mode = state.truenoMode || "auto";
@@ -2302,6 +2846,8 @@ async function pollJob(jobId) {
         return;
     }
     const job = await response.json();
+    const running = ["queued", "running", "cancelling"].includes(job.status);
+    state.jobProgress = running ? (job.progress || null) : null;
     if (job.model === "trueno" && job.result) {
         state.truenoResult = job.result;
         /* patch-trueno-hide-calibration-v3:
@@ -2346,7 +2892,7 @@ async function pollJob(jobId) {
             }
         }
     }
-    if (["queued", "running", "cancelling"].includes(job.status) && state.currentJob === jobId) {
+    if (running && state.currentJob === jobId) {
         setTimeout(() => pollJob(jobId), 1000);
     } else {
         await refreshRunningJobs();
@@ -2628,11 +3174,44 @@ function handleFileNextClick() {
 }
 
 function renderLog() {
+    renderJobProgress();
+    // 进度条出现/消失会改变可见行数，这里同步一次高度变量
+    applyLogDisplaySettings();
     const logPages = buildLogPages();
     const pages = Math.max(1, logPages.length);
     state.logPage = Math.min(Math.max(state.logPage, 0), pages - 1);
     $("#job-log").textContent = logPages[state.logPage].join("\n") || "等待任务运行。";
     $("#log-page").textContent = state.logLines.length ? `${state.logPage + 1}/${pages}` : "0/0";
+}
+
+/* 批量推理进度条：进度来自任务的 progress 字段（@@PROGRESS 协议），不占日志行。 */
+function renderJobProgress() {
+    const anchor = $("#job-log");
+    if (!anchor) return;
+    let bar = $("#job-progress");
+    const progress = state.jobProgress;
+    const total = Number(progress?.total) || 0;
+    if (!progress || total <= 0) {
+        if (bar) bar.remove();
+        return;
+    }
+    if (!bar) {
+        bar = document.createElement("div");
+        bar.id = "job-progress";
+        bar.innerHTML = `
+            <div class="job-progress-track"><div class="job-progress-fill"></div></div>
+            <span class="job-progress-text"></span>
+        `;
+        anchor.parentNode.insertBefore(bar, anchor);
+    }
+    const done = Math.max(0, Number(progress.done) || 0);
+    const percent = Math.min(100, Math.round((done * 100) / total));
+    const fill = bar.querySelector(".job-progress-fill");
+    if (fill) fill.style.width = `${percent}%`;
+    const text = bar.querySelector(".job-progress-text");
+    if (text) {
+        text.textContent = `${progress.label || "推理中"} ${done}/${total}（${percent}%）`;
+    }
 }
 
 function turnLog(delta) {
@@ -2642,11 +3221,12 @@ function turnLog(delta) {
 }
 
 function buildLogPages() {
+    const perPage = effectiveLogVisualLines();
     const pages = [[]];
     let visualLines = 0;
     for (const line of state.logLines) {
         for (const wrapped of wrapLogLine(line)) {
-            if (visualLines >= state.logVisualLines) {
+            if (visualLines >= perPage) {
                 pages.push([]);
                 visualLines = 0;
             }

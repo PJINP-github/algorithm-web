@@ -20,10 +20,11 @@ use crate::{
     handlers::auth::require_session,
     log_converter,
     models::{
-        ApiMessage, CodeInfo, ConfigUpdateRequest, FileContentQuery, FileContentResponse,
-        FileDescriptionDeleteRequest, FileDescriptionQuery, FileInfo, FileQuery, FileRequest,
-        JobInfo, JobStartResponse, LocalImportRequest, ModelRunRequest, SessionUser, UploadQuery,
-        UploadResponse, UploadedFileEntry, WorkspaceAction, WorkspaceModel,
+        ApiMessage, CodeInfo, ConfigUpdateRequest, DeviceMatchPackage, DeviceMatchReport,
+        FileContentQuery, FileContentResponse, FileDescriptionDeleteRequest, FileDescriptionQuery,
+        FileInfo, FileQuery, FileRequest, JobInfo, JobProgress, JobStartResponse, LocalImportRequest,
+        ModelRunRequest, SessionUser, UploadQuery, UploadResponse, UploadedFileEntry,
+        WorkspaceAction, WorkspaceModel,
     },
     state::{AppState, JobControl},
 };
@@ -41,6 +42,9 @@ struct ActionInput {
     files: Vec<String>,
     #[serde(default)]
     config: String,
+    /// 离线包模块随包上传的设备配置清单（xlsx/xlsm），M/H 模式用于显示设备点位名称。
+    #[serde(default)]
+    device_config: String,
     #[serde(default)]
     site: String,
     #[serde(default)]
@@ -51,7 +55,9 @@ struct ActionInput {
 
 #[derive(Default, serde::Deserialize)]
 struct TruenoInput {
+    #[serde(default)]
     image: String,
+    #[serde(default)]
     ability: String,
     #[serde(default)]
     model: String,
@@ -63,6 +69,15 @@ struct TruenoInput {
     calibration: serde_json::Value,
     #[serde(default)]
     helpers: serde_json::Value,
+    /// 目录批量推理的批次编号（非空即走批量链路）
+    #[serde(default)]
+    batch: String,
+    /// 批次内子目录（空表示批次根）
+    #[serde(default)]
+    folder: String,
+    /// 本机就地推理目录（非空即走批量链路，直接操作原目录，不上传）
+    #[serde(default)]
+    dir: String,
 }
 
 fn default_trueno_mode() -> String {
@@ -396,6 +411,7 @@ pub async fn start_job(
         opened_url: None,
         result: None,
         waiting_reason: None,
+        progress: None,
         username: user.username.clone(),
         started_at,
     };
@@ -1389,6 +1405,7 @@ pub async fn local_import(
         display_name: filename,
         kind: "file".to_owned(),
         files: Vec::new(),
+        device_match: None,
     })
     .into_response()
 }
@@ -1417,8 +1434,9 @@ pub async fn upload(
     }
 
     let multi_allowed = state.authority.concurrency().upload_multi_file();
-    let single_only =
-        !multi_allowed || matches!(query.model.as_str(), "log" | "offline" | "weekly");
+    // offline 需要「多个 zip + 1 个 xlsx」，不受单文件上传开关影响，数量由下方类型校验控制。
+    let single_only = (!multi_allowed && query.model != "offline")
+        || matches!(query.model.as_str(), "log" | "weekly");
 
     let upload_id = state.next_id("upload");
     let mut slot = query.slot.clone();
@@ -1461,6 +1479,21 @@ pub async fn upload(
         let safe_name = safe_filename(&filename);
         if let Err(text) = validate_upload_file(&query.model, &slot, &safe_name) {
             return message(StatusCode::BAD_REQUEST, false, text);
+        }
+        if query.model == "offline" {
+            // 压缩包可多个（后续按多包合并处理），设备配置清单只允许 1 个。
+            if upload_is_device_config(&safe_name)
+                && uploaded
+                    .iter()
+                    .any(|(_, name)| upload_is_device_config(name))
+            {
+                while let Ok(Some(_)) = field.chunk().await {}
+                return message(
+                    StatusCode::BAD_REQUEST,
+                    false,
+                    "一次只能上传 1 个 xlsx 设备配置清单",
+                );
+            }
         }
         let destination =
             unique_upload_destination(&state, &query.model, &user, &upload_id, &slot, &safe_name);
@@ -1574,14 +1607,852 @@ pub async fn upload(
         name: String::new(),
         display_name: String::new(),
     });
+    // === patch-offline-device-match ===
+    // 离线包：上传后立即核对「xlsx 变电站名称 ↔ 每个压缩包的站点」，结果回给前端写日志。
+    let device_match = if query.model == "offline" {
+        let xlsx = uploaded
+            .iter()
+            .find(|(path, name)| upload_is_device_config(name) && path.is_file())
+            .map(|(path, _)| path.clone());
+        let packages: Vec<PathBuf> = uploaded
+            .iter()
+            .filter(|(path, name)| !upload_is_device_config(name) && path.is_file())
+            .map(|(path, _)| path.clone())
+            .collect();
+        if packages.is_empty() && xlsx.is_none() {
+            None
+        } else {
+            // 没有 xlsx 也探测一次：提前提示「pointName 为空且没带清单」的包。
+            probe_offline_device_match(&root, xlsx.as_deref(), &packages).await
+        }
+    } else {
+        None
+    };
     Json(UploadResponse {
         path: first.path,
         name: first.name,
         display_name: first.display_name,
         kind: "file".to_owned(),
         files,
+        device_match,
     })
     .into_response()
+}
+
+/// 调用 device_config_probe.py 做一次轻量核对：解析 xlsx 的「变电站名称」列，
+/// 并读取每个离线包自带的 stationName。失败时返回降级提示，不阻断上传。
+async fn probe_offline_device_match(
+    root: &Path,
+    xlsx: Option<&Path>,
+    packages: &[PathBuf],
+) -> Option<DeviceMatchReport> {
+    let script = root.join("device_config_probe.py");
+    if !script.is_file() {
+        return None;
+    }
+    let python = python_for(root);
+    let mut command = Command::new(python);
+    command
+        .current_dir(root)
+        .arg("device_config_probe.py")
+        // 中文环境默认按 cp936 写管道，会导致站点名/文件名乱码，强制 UTF-8。
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(sheet) = xlsx {
+        command.arg("--xlsx").arg(sheet);
+    }
+    for package in packages {
+        command.arg(package);
+    }
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct ProbeXlsx {
+        #[serde(default)]
+        file: String,
+        #[serde(default)]
+        stations: Vec<String>,
+        #[serde(default, rename = "stationText")]
+        station_text: String,
+        #[serde(default)]
+        rows: i64,
+    }
+    #[derive(serde::Deserialize)]
+    struct ProbeOutput {
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        error: String,
+        #[serde(default)]
+        xlsx: Option<ProbeXlsx>,
+        #[serde(default)]
+        packages: Vec<DeviceMatchPackage>,
+    }
+    let parsed: ProbeOutput = serde_json::from_str(text).ok()?;
+    let mut report = DeviceMatchReport {
+        ok: parsed.ok,
+        packages: parsed.packages,
+        ..DeviceMatchReport::default()
+    };
+    if let Some(sheet) = parsed.xlsx {
+        report.xlsx = if sheet.file.is_empty() {
+            xlsx.and_then(|path| path.file_name())
+                .and_then(|value| value.to_str())
+                .unwrap_or("设备配置清单")
+                .to_owned()
+        } else {
+            sheet.file
+        };
+        report.stations = sheet.stations;
+        report.station_text = if sheet.station_text.is_empty() {
+            "（空）".to_owned()
+        } else {
+            sheet.station_text
+        };
+        report.rows = sheet.rows;
+    }
+    if !report.ok {
+        report.lines.push(format!(
+            "[核对] 设备配置清单解析失败：{}",
+            if parsed.error.is_empty() {
+                "未知原因"
+            } else {
+                parsed.error.as_str()
+            }
+        ));
+        return Some(report);
+    }
+    if !report.xlsx.is_empty() {
+        report.lines.push(format!(
+            "[核对] 设备配置清单 {} → 变电站名称：{}（明细 {} 行）",
+            report.xlsx, report.station_text, report.rows
+        ));
+    }
+    for item in &report.packages {
+        let station = if item.station.trim().is_empty() {
+            "未知（包内未找到站点信息）".to_owned()
+        } else {
+            item.station.clone()
+        };
+        let verdict = match item.matched {
+            Some(true) => "（与清单一致）",
+            Some(false) => "（与清单不一致，请确认配对）",
+            None => "",
+        };
+        report.lines.push(format!(
+            "[核对] 压缩包 {} → 站点：{}{}",
+            item.package, station, verdict
+        ));
+        // 含 detail 的包必须能拿到点位名称：pointName 为空又没带 xlsx 时先警告。
+        if item.has_detail && item.point_name_empty > 0 && report.xlsx.is_empty() {
+            report.lines.push(format!(
+                "[警告] 压缩包 {}：accuracy.json 有 {}/{} 个点位 pointName 为空，且未上传设备配置清单。\
+                 该包将无法进入标注流程，请随包上传「电力设备配置*.xlsx」。",
+                item.package, item.point_name_empty, item.point_total
+            ));
+        } else if item.has_detail && item.point_name_empty > 0 {
+            report.lines.push(format!(
+                "[核对] 压缩包 {}：{} 个点位 pointName 为空，将按设备配置清单的「设备点位名称」补全",
+                item.package, item.point_name_empty
+            ));
+        }
+    }
+    Some(report)
+}
+
+#[derive(serde::Deserialize)]
+pub struct TruenoBatchUploadQuery {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub batch: String,
+    #[serde(default)]
+    pub folder: String,
+}
+
+/// 把相对路径拆成安全的目录段（保留中文文件名，拒绝 .. 与绝对路径）。
+fn sanitize_relative_upload_path(value: &str) -> Option<PathBuf> {
+    let normalised = value.replace('\\', "/");
+    let mut out = PathBuf::new();
+    for part in normalised.split('/') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains(':') {
+            continue;
+        }
+        out.push(safe_filename(trimmed));
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 只保留最近 N 个批次目录（名字里的毫秒时间戳可直接字典序比较）。
+fn prune_trueno_batches(batch_root: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(batch_root) else {
+        return;
+    };
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .map(|name| (name.to_owned(), entry.path()))
+        })
+        .collect();
+    if dirs.len() <= keep {
+        return;
+    }
+    dirs.sort_by(|left, right| left.0.cmp(&right.0));
+    for (_, path) in dirs.into_iter().rev().skip(keep) {
+        if let Err(error) = fs::remove_dir_all(&path) {
+            eprintln!("[批量推理] 清理旧批次失败 {}: {error}", path.display());
+        }
+    }
+}
+
+/// 本机用系统目录选择框选过的目录：只有这些目录允许「就地推理」，
+/// 避免远端客户端传任意服务端路径去扫描/写入。
+static LOCAL_BATCH_DIRS: std::sync::LazyLock<std::sync::Mutex<Vec<PathBuf>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+fn lock_local_batch_dirs() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    LOCAL_BATCH_DIRS.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// 去掉 Windows canonicalize 产生的 `\\?\` 前缀，避免路径传给 Python / 前端后不可用。
+fn plain_windows_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+fn canonical_key(path: &Path) -> Option<PathBuf> {
+    path.canonicalize()
+        .ok()
+        .map(|value| plain_windows_path(&value))
+}
+
+fn remember_local_batch_dir(path: &Path) {
+    let Some(key) = canonical_key(path) else {
+        return;
+    };
+    let mut dirs = lock_local_batch_dirs();
+    dirs.retain(|item| item != &key);
+    dirs.push(key);
+    let extra = dirs.len().saturating_sub(8);
+    if extra > 0 {
+        dirs.drain(0..extra);
+    }
+}
+
+/// 校验绝对路径目录（必须存在且是目录），返回规范化路径。
+fn canonical_absolute_dir(value: &str) -> Result<PathBuf, String> {
+    let text = value.trim().trim_matches('"').trim();
+    if text.is_empty() {
+        return Err("未选择批量推理目录".to_owned());
+    }
+    let path = PathBuf::from(text);
+    if !path.is_absolute() {
+        return Err("批量推理目录必须是本机绝对路径".to_owned());
+    }
+    let canonical = path
+        .canonicalize()
+        .map(|value| plain_windows_path(&value))
+        .map_err(|error| format!("所选目录不可用：{error}"))?;
+    if !canonical.is_dir() {
+        return Err("所选路径不是目录".to_owned());
+    }
+    Ok(canonical)
+}
+
+/// 校验「就地推理」目录：必须是绝对路径、真实存在，且由本机目录选择框 / 本机手动输入过。
+fn resolve_local_batch_dir(value: &str) -> Result<PathBuf, String> {
+    let canonical = canonical_absolute_dir(value)?;
+    if !lock_local_batch_dirs().iter().any(|item| item == &canonical) {
+        return Err("请重新点击「导入目录」选择本机目录".to_owned());
+    }
+    Ok(canonical)
+}
+
+fn is_batch_image(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(extension.as_str(), "jpg" | "jpeg" | "png" | "bmp" | "webp")
+}
+
+/// 统计一级子目录名与各自图片数，供前端预览（只读，不做算法匹配）。
+fn scan_local_batch_dir(root: &Path) -> (Vec<(String, usize)>, usize) {
+    let mut folders: Vec<(String, usize)> = Vec::new();
+    let mut images = 0usize;
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let counted = count_batch_images(&path, 20_000usize.saturating_sub(images));
+            images += counted;
+            folders.push((entry.file_name().to_string_lossy().to_string(), counted));
+            if images >= 20_000 {
+                break;
+            }
+        }
+    }
+    folders.sort_by(|left, right| left.0.to_lowercase().cmp(&right.0.to_lowercase()));
+    (folders, images)
+}
+
+fn count_batch_images(directory: &Path, cap: usize) -> usize {
+    if cap == 0 {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total += count_batch_images(&path, cap.saturating_sub(total));
+        } else if is_batch_image(&path) {
+            total += 1;
+        }
+        if total >= cap {
+            break;
+        }
+    }
+    total
+}
+
+/// 弹出 Windows 现代文件夹选择框（IFileOpenDialog + FOS_PICKFOLDERS），阻塞，需在 spawn_blocking 里调用。
+///
+/// 不用 WinForms 的 FolderBrowserDialog：那是 XP 时代的老式树形对话框，观感与导航都很旧。
+/// C# 代码保持纯 ASCII，中文标题由 PowerShell 侧传入，避免源码编码问题。
+fn pick_directory_native(title: &str) -> Result<PathBuf, String> {
+    if !cfg!(target_os = "windows") {
+        return Err("当前系统不支持弹出系统目录选择框，请使用「选择目录」上传".to_owned());
+    }
+    let code = r#"
+using System;
+using System.Runtime.InteropServices;
+
+public static class ModernFolderPicker
+{
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    private class FileOpenDialogRcw { }
+
+    [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileDialog
+    {
+        [PreserveSig] int Show(IntPtr parent);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IntPtr psi);
+        void SetFolder(IntPtr psi);
+        void GetFolder(out IntPtr ppsi);
+        void GetCurrentSelection(out IntPtr ppsi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItem ppsi);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem
+    {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdnName, out IntPtr ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    public static string Pick(string title)
+    {
+        try
+        {
+            var dialog = (IFileDialog)new FileOpenDialogRcw();
+            uint options;
+            dialog.GetOptions(out options);
+            // FOS_PICKFOLDERS(0x20) | FOS_FORCEFILESYSTEM(0x40) | FOS_PATHMUSTEXIST(0x800)
+            dialog.SetOptions(options | 0x20u | 0x40u | 0x800u);
+            dialog.SetTitle(title);
+            int hr = dialog.Show(GetForegroundWindow());
+            if (hr != 0)
+            {
+                // HRESULT_FROM_WIN32(ERROR_CANCELLED)：用户主动取消，不算错误
+                if (hr == unchecked((int)0x800704C7)) return "";
+                throw new COMException("IFileDialog.Show failed", hr);
+            }
+            IShellItem item;
+            dialog.GetResult(out item);
+            IntPtr buffer;
+            item.GetDisplayName(0x80058000u, out buffer); // SIGDN_FILESYSPATH
+            string path = Marshal.PtrToStringUni(buffer);
+            Marshal.FreeCoTaskMem(buffer);
+            return path ?? "";
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return "";
+        }
+    }
+}
+"#;
+    // 不用 format!：C# 里的花括号会成为格式占位符，改用占位替换
+    let script = r#"$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$source = @'
+__CODE__
+'@
+Add-Type -TypeDefinition $source -Language CSharp
+$picked = [ModernFolderPicker]::Pick('__TITLE__')
+if ($picked) { [Console]::Out.Write($picked) }
+"#
+    .replace("__CODE__", code)
+    .replace("__TITLE__", &title.replace('\'', "''"));
+
+    // 落成带 BOM 的 .ps1：Windows PowerShell 5.1 才能正确读中文标题
+    let script_path = std::env::temp_dir().join(format!("aw_pick_dir_{}.ps1", std::process::id()));
+    let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
+    bytes.extend_from_slice(script.as_bytes());
+    fs::write(&script_path, bytes).map_err(|error| format!("写入选择框脚本失败：{error}"))?;
+
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-STA",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script_path)
+        .stdin(Stdio::null())
+        .output();
+    let _ = fs::remove_file(&script_path);
+    let output = output.map_err(|error| format!("调用系统目录选择框失败：{error}"))?;
+
+    let picked = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if picked.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if stderr.is_empty() {
+            return Err("已取消选择目录".to_owned());
+        }
+        return Err(format!("系统目录选择框失败：{stderr}"));
+    }
+    let path = PathBuf::from(plain_windows_path(Path::new(&picked)));
+    if !path.is_dir() {
+        return Err("所选目录已不存在".to_owned());
+    }
+    Ok(path)
+}
+
+#[derive(Default, serde::Deserialize)]
+pub struct TruenoBatchPickInput {
+    /// 手动指定的本机目录（系统选择框无法弹出时兜底；仅本机可用）
+    #[serde(default)]
+    path: String,
+}
+
+/// 模型推理「导入目录」：本机选好目录后注册为就地推理目录，并返回目录预览。
+pub async fn pick_trueno_batch_dir(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<TruenoBatchPickInput>,
+) -> Response {
+    if let Err(response) = require_permission(&headers, &state, "files.upload") {
+        return response;
+    }
+    if !is_local_import_request(peer.ip()) {
+        return message(
+            StatusCode::FORBIDDEN,
+            false,
+            "仅服务主机本机可以就地选择目录，请改用浏览器选择目录",
+        );
+    }
+
+    // 手动粘贴路径时不弹窗，直接校验；否则弹 Windows 现代文件夹选择框
+    let picked = if request.path.trim().is_empty() {
+        match tokio::task::spawn_blocking(|| {
+            pick_directory_native("选择批量推理目录（子文件夹名 = 算法类别）")
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("目录选择失败：{error}")),
+        }
+    } else {
+        canonical_absolute_dir(&request.path)
+    };
+
+    let path = match picked {
+        Ok(path) => path,
+        Err(text) => {
+            // 取消选择：前端据此不再回退到浏览器上传
+            let payload = serde_json::json!({
+                "success": false,
+                "cancelled": text.contains("已取消"),
+                "message": text,
+            });
+            return (StatusCode::OK, Json(payload)).into_response();
+        }
+    };
+    remember_local_batch_dir(&path);
+    let (folders, images) = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || scan_local_batch_dir(&path)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), 0));
+
+    let display = relative_project_path(&state.project_root, &path);
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| display.clone());
+    let folders: Vec<serde_json::Value> = folders
+        .into_iter()
+        .map(|(folder, count)| serde_json::json!({"name": folder, "images": count}))
+        .collect();
+    let payload = serde_json::json!({
+        "success": true,
+        "message": format!("已选择目录：{display}（{} 个子目录 / {images} 张图片）", folders.len()),
+        "path": display,
+        "local_path": path.to_string_lossy().replace('\\', "/"),
+        "name": name,
+        "folders": folders,
+        "images": images,
+        "in_place": true,
+    });
+    (StatusCode::OK, Json(payload)).into_response()
+}
+
+/// 模型推理「导入目录」：把浏览器选中的算法文件夹按相对路径镜像到服务端批次目录。
+/// 一次请求对应一个算法文件夹，图片以 `rel` + `file` 交替的分组回传相对路径。
+pub async fn upload_trueno_batch(
+    Query(query): Query<TruenoBatchUploadQuery>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    let user = match require_permission(&headers, &state, "files.upload") {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if !query.model.trim().is_empty() && query.model != "trueno" {
+        return message(StatusCode::BAD_REQUEST, false, "该接口只服务模型推理目录导入");
+    }
+    let batch = safe_segment(&query.batch);
+    if batch.is_empty() {
+        return message(StatusCode::BAD_REQUEST, false, "批次编号无效");
+    }
+    let folder = safe_segment(&query.folder);
+    if folder.is_empty() {
+        return message(StatusCode::BAD_REQUEST, false, "算法目录名无效");
+    }
+
+    let batch_root = storage_import_root(&state)
+        .join(safe_segment("trueno"))
+        .join(user_key(&user))
+        .join("batch");
+    let dest_root = batch_root.join(&batch).join(&folder);
+    if let Err(error) = tokio::fs::create_dir_all(&dest_root).await {
+        return message(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+            format!("创建批次目录失败：{error}"),
+        );
+    }
+
+    let mut saved = 0usize;
+    let mut skipped: Vec<String> = Vec::new();
+    let mut pending_rel = String::new();
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => {
+                return message(
+                    StatusCode::BAD_REQUEST,
+                    false,
+                    format!("读取上传内容失败：{error}"),
+                );
+            }
+        };
+        let name = field.name().unwrap_or("").to_owned();
+        if name == "rel" {
+            match field.text().await {
+                Ok(value) => pending_rel = value,
+                Err(error) => {
+                    return message(
+                        StatusCode::BAD_REQUEST,
+                        false,
+                        format!("读取相对路径失败：{error}"),
+                    );
+                }
+            }
+            continue;
+        }
+        if name != "file" {
+            continue;
+        }
+        let relative = if pending_rel.trim().is_empty() {
+            field.file_name().unwrap_or("uploaded-file").to_owned()
+        } else {
+            pending_rel.clone()
+        };
+        pending_rel.clear();
+        let Some(relative_path) = sanitize_relative_upload_path(&relative) else {
+            skipped.push(relative);
+            while let Ok(Some(_)) = field.chunk().await {}
+            continue;
+        };
+        let extension = relative_path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(extension.as_str(), "jpg" | "jpeg" | "png" | "bmp" | "webp") {
+            skipped.push(relative);
+            while let Ok(Some(_)) = field.chunk().await {}
+            continue;
+        }
+
+        let destination = dest_root.join(&relative_path);
+        if let Some(parent) = destination.parent() {
+            if let Err(error) = tokio::fs::create_dir_all(parent).await {
+                return message(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    false,
+                    format!("创建图片目录失败：{error}"),
+                );
+            }
+        }
+        let mut output = match tokio::fs::File::create(&destination).await {
+            Ok(file) => file,
+            Err(error) => {
+                return message(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    false,
+                    format!("创建图片文件失败：{error}"),
+                );
+            }
+        };
+        let mut written: u64 = 0;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    written += chunk.len() as u64;
+                    if written > MAX_UPLOAD_BYTES as u64 {
+                        return message(
+                            StatusCode::BAD_REQUEST,
+                            false,
+                            "单张图片超过上传上限",
+                        );
+                    }
+                    if let Err(error) = output.write_all(&chunk).await {
+                        return message(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            false,
+                            format!("写入图片失败：{error}"),
+                        );
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    return message(
+                        StatusCode::BAD_REQUEST,
+                        false,
+                        format!("读取图片内容失败：{error}"),
+                    );
+                }
+            }
+        }
+        saved += 1;
+    }
+
+    if saved == 0 {
+        return message(
+            StatusCode::BAD_REQUEST,
+            false,
+            "该目录下没有可推理的图片（支持 jpg/jpeg/png/bmp/webp）",
+        );
+    }
+    prune_trueno_batches(&batch_root, 3);
+    let display_root = relative_project_path(&state.project_root, &dest_root);
+    let payload = serde_json::json!({
+        "success": true,
+        "message": format!("{folder} 已导入 {saved} 张图片"),
+        "batch": batch,
+        "folder": folder,
+        "saved": saved,
+        "skipped": skipped,
+        "root_path": display_root,
+    });
+    (StatusCode::OK, Json(payload)).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub struct TruenoBatchFileQuery {
+    #[serde(default)]
+    pub batch: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub name: String,
+    /// 本机就地推理目录（非空时忽略 batch/folder）
+    #[serde(default)]
+    pub dir: String,
+    /// 根目录下的子目录名（用于直接打开「推理结果_日期」这类子文件夹）
+    #[serde(default)]
+    pub sub: String,
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+/// 打开批量推理的批次目录（仅服务主机本机）。
+pub async fn open_trueno_batch(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<TruenoBatchFileQuery>,
+) -> Response {
+    let user = match require_permission(&headers, &state, "files.open") {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if !is_local_import_request(peer.ip()) {
+        return message(StatusCode::FORBIDDEN, false, "仅服务主机本机可以打开目录");
+    }
+    let path = match trueno_batch_root_or_local(&state, &user, &request.batch, &request.folder, &request.dir)
+    {
+        Ok(path) => path,
+        Err(text) => return message(StatusCode::BAD_REQUEST, false, text),
+    };
+    let path = if request.sub.trim().is_empty() {
+        path
+    } else {
+        // 结果文件夹名含中文（推理结果_20261118），只拦截路径分隔与上跳，不做 ASCII 白名单
+        let sub = request.sub.trim().replace('\\', "/");
+        if sub.contains('/') || sub.contains(':') || sub == "." || sub == ".." {
+            return message(StatusCode::BAD_REQUEST, false, "子目录名无效");
+        }
+        let target = path.join(&sub);
+        if !target.is_dir() {
+            return message(StatusCode::NOT_FOUND, false, "结果文件夹不存在");
+        }
+        target
+    };
+    match tokio::task::spawn_blocking(move || open_with_default_app(&path)).await {
+        Ok(Ok(())) => message(StatusCode::OK, true, "已请求打开批次目录"),
+        Ok(Err(error)) => message(StatusCode::INTERNAL_SERVER_ERROR, false, error),
+        Err(error) => message(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+            format!("打开目录失败：{error}"),
+        ),
+    }
+}
+
+/// 下载批次目录内的文件（未检出图片压缩包等）。
+pub async fn download_trueno_batch_file(
+    Query(query): Query<TruenoBatchFileQuery>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = if let Ok(user) = require_session(&headers, &state) {
+        user
+    } else if let Some(token) = query.token.as_deref() {
+        match state.sessions.lock().unwrap().get(token).cloned() {
+            Some(user) => user,
+            None => return message(StatusCode::UNAUTHORIZED, false, "登录已失效，请重新登录"),
+        }
+    } else {
+        return message(StatusCode::UNAUTHORIZED, false, "登录已失效，请重新登录");
+    };
+    if !state.authority.allows(&user.role, "files.download") {
+        return message(StatusCode::FORBIDDEN, false, "当前角色没有执行此操作的权限");
+    }
+    let root = match trueno_batch_root_or_local(&state, &user, &query.batch, &query.folder, &query.dir) {
+        Ok(path) => path,
+        Err(text) => return message(StatusCode::BAD_REQUEST, false, text),
+    };
+    let Some(name) = sanitize_relative_upload_path(&query.name) else {
+        return message(StatusCode::BAD_REQUEST, false, "文件名无效");
+    };
+    let path = root.join(name);
+    let Ok(canonical_root) = root.canonicalize() else {
+        return message(StatusCode::BAD_REQUEST, false, "批次目录不可用");
+    };
+    let Ok(canonical) = path.canonicalize() else {
+        return message(StatusCode::NOT_FOUND, false, "文件不存在");
+    };
+    if !canonical.starts_with(&canonical_root) || !canonical.is_file() {
+        return message(StatusCode::FORBIDDEN, false, "只能下载当前批次目录内的文件");
+    }
+    let file = match tokio::fs::File::open(&canonical).await {
+        Ok(file) => file,
+        Err(error) => {
+            return message(StatusCode::NOT_FOUND, false, format!("打开文件失败：{error}"));
+        }
+    };
+    let file_name = canonical
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("download")
+        .to_owned();
+    let disposition = build_content_disposition(&file_name);
+    let mut response_headers = HeaderMap::new();
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(mime_type(&canonical)),
+    );
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        response_headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    let stream = ReaderStream::new(file);
+    (
+        response_headers,
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 async fn upload_generic(
@@ -1762,6 +2633,7 @@ async fn upload_generic(
         display_name,
         kind,
         files: Vec::new(),
+        device_match: None,
     })
     .into_response()
 }
@@ -2350,6 +3222,16 @@ fn execute_trueno_infer(
 ) -> Result<i32, String> {
     let request: TruenoInput =
         serde_json::from_str(input).map_err(|error| format!("推理参数无效：{error}"))?;
+    // 输入里带 batch / dir 即「目录批量推理」：复用同一动作与权限，不额外开动作
+    if !request.batch.trim().is_empty() || !request.dir.trim().is_empty() {
+        let batch_input = serde_json::json!({
+            "batch": request.batch,
+            "folder": request.folder,
+            "dir": request.dir,
+            "inference_mode": request.inference_mode,
+        });
+        return execute_trueno_batch(state, job_id, user, &batch_input.to_string());
+    }
     if request.ability.trim().is_empty() {
         return Err("请选择推理能力".to_owned());
     }
@@ -2458,6 +3340,192 @@ fn execute_trueno_infer(
         job_id,
         &format!("推理图片已输出：{}", output.display()),
     );
+    Ok(0)
+}
+
+#[derive(Default, serde::Deserialize)]
+struct TruenoBatchInput {
+    /// 批次编号（浏览器导入目录时生成），用于定位服务端镜像目录
+    #[serde(default)]
+    batch: String,
+    /// 用户选中的批次根目录名（可空，空表示批次根）
+    #[serde(default)]
+    folder: String,
+    /// 本机就地推理目录（本机目录选择框选中的绝对路径，非空时忽略 batch/folder）
+    #[serde(default)]
+    dir: String,
+    #[serde(default = "default_trueno_inference_mode")]
+    inference_mode: String,
+}
+
+/// 批量推理目录：本机就地选目录优先，否则回退到浏览器上传的批次镜像目录。
+fn trueno_batch_root_or_local(
+    state: &AppState,
+    user: &SessionUser,
+    batch: &str,
+    folder: &str,
+    dir: &str,
+) -> Result<PathBuf, String> {
+    if !dir.trim().is_empty() {
+        return resolve_local_batch_dir(dir);
+    }
+    trueno_batch_root(state, user, batch, folder)
+}
+
+/// 批量推理的工作目录：storage/import/trueno/<user>/batch/<batch>/<folder>
+fn trueno_batch_root(
+    state: &AppState,
+    user: &SessionUser,
+    batch: &str,
+    folder: &str,
+) -> Result<PathBuf, String> {
+    let batch = safe_segment(batch);
+    if batch.is_empty() {
+        return Err("批次编号无效，请重新导入目录".to_owned());
+    }
+    let base = storage_import_root(state)
+        .join(safe_segment("trueno"))
+        .join(user_key(user))
+        .join("batch")
+        .join(&batch);
+    let root = if folder.trim().is_empty() {
+        base
+    } else {
+        base.join(safe_segment(folder))
+    };
+    if !root.is_dir() {
+        return Err("批量推理目录不存在，请重新导入目录".to_owned());
+    }
+    Ok(root)
+}
+
+/// 多图片推理：按子目录名匹配算法 id，逐图本地推理，统计 xlsx 落在各算法目录。
+fn execute_trueno_batch(
+    state: &AppState,
+    job_id: &str,
+    user: &SessionUser,
+    input: &str,
+) -> Result<i32, String> {
+    let request: TruenoBatchInput =
+        serde_json::from_str(input).map_err(|error| format!("批量推理参数无效：{error}"))?;
+    let inference_mode = request.inference_mode.trim().to_ascii_lowercase();
+    if !matches!(inference_mode.as_str(), "local" | "src") {
+        return Err("推理链路无效".to_owned());
+    }
+    let root = model_root(state, "trueno").ok_or("Trueno 模型目录不存在")?;
+    let in_place = !request.dir.trim().is_empty();
+    let batch_root =
+        trueno_batch_root_or_local(state, user, &request.batch, &request.folder, &request.dir)?;
+    let output_dir = job_output_dir(state, "trueno", user, job_id, "portal_outputs");
+    fs::create_dir_all(&output_dir).map_err(|error| format!("创建批处理输出目录失败：{error}"))?;
+    let result_file = output_dir.join("batch_result.json");
+
+    append_job_log(
+        state,
+        job_id,
+        &format!(
+            "批量推理目录（{}）：{}",
+            if in_place { "就地" } else { "已导入" },
+            batch_root.display()
+        ),
+    );
+    set_job_progress(state, job_id, 0, 1, "扫描目录");
+
+    let args = vec![
+        "--root".to_owned(),
+        path_env(&batch_root),
+        "--result".to_owned(),
+        path_env(&result_file),
+        "--inference-mode".to_owned(),
+        inference_mode,
+    ];
+    run_python_with_env(state, job_id, &root, "batch_infer.py", &args, &[])?;
+
+    if !result_file.is_file() {
+        return Err("批量推理未返回结果文件".to_owned());
+    }
+    let content = fs::read_to_string(&result_file)
+        .map_err(|error| format!("读取批量推理结果失败：{error}"))?;
+    let mut result: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|error| format!("解析批量推理结果失败：{error}"))?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert(
+            "output_path".to_owned(),
+            serde_json::Value::String(relative_project_path(&state.project_root, &output_dir)),
+        );
+        object.insert(
+            "root_path".to_owned(),
+            serde_json::Value::String(relative_project_path(&state.project_root, &batch_root)),
+        );
+        object.insert(
+            "batch".to_owned(),
+            serde_json::Value::String(request.batch.clone()),
+        );
+        object.insert(
+            "folder".to_owned(),
+            serde_json::Value::String(request.folder.clone()),
+        );
+        object.insert("in_place".to_owned(), serde_json::Value::Bool(in_place));
+        if in_place {
+            object.insert(
+                "local_dir".to_owned(),
+                serde_json::Value::String(batch_root.to_string_lossy().replace('\\', "/")),
+            );
+            object.insert(
+                "dir_path".to_owned(),
+                serde_json::Value::String(relative_project_path(&state.project_root, &batch_root)),
+            );
+        }
+        // 结果图片归档目录（推理结果_日期/{已检出,未检出}/算法类别/摘要.jpg）：转成项目相对路径回传
+        for (key, target) in [
+            ("export_dir", "export_dir_path"),
+            ("export_detected_dir", "export_detected_path"),
+            ("export_undetected_dir", "export_undetected_path"),
+        ] {
+            if let Some(value) = object.get(key).and_then(|item| item.as_str()) {
+                if !value.trim().is_empty() {
+                    object.insert(
+                        target.to_owned(),
+                        serde_json::Value::String(relative_project_path(
+                            &state.project_root,
+                            Path::new(value),
+                        )),
+                    );
+                }
+            }
+        }
+        // 统计表统一生成在目标根目录：优先取顶层 xlsx，兼容旧结构时再退回各能力目录
+        let mut xlsx: Vec<serde_json::Value> = object
+            .get("xlsx")
+            .and_then(|value| value.as_str())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                vec![serde_json::Value::String(relative_project_path(
+                    &state.project_root,
+                    Path::new(&value),
+                ))]
+            })
+            .unwrap_or_default();
+        if xlsx.is_empty() {
+            if let Some(abilities) = object.get("abilities").and_then(|value| value.as_array()) {
+                xlsx = abilities
+                    .iter()
+                    .filter_map(|item| item.get("xlsx").and_then(|value| value.as_str()))
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| {
+                        serde_json::Value::String(relative_project_path(
+                            &state.project_root,
+                            Path::new(value),
+                        ))
+                    })
+                    .collect();
+            }
+        }
+        object.insert("xlsx_files".to_owned(), serde_json::Value::Array(xlsx));
+    }
+    set_job_progress(state, job_id, 1, 1, "完成");
+    set_job_result(state, job_id, result.clone());
     Ok(0)
 }
 
@@ -2664,13 +3732,35 @@ fn execute_offline(
     let root = model_root(state, "offline").ok_or("离线包模型目录不存在")?;
     let parsed = parse_action_input(input);
     let selected_config = resolve_offline_config(user, &root, &parsed.config)?;
+    // 设备配置清单（可选）：门户上传时与 zip 一并提交，仅 M/H 模式需要。
+    let mut device_config: Option<PathBuf> = None;
+    let offline_import_root = storage_import_root(state)
+        .join(safe_segment("offline"))
+        .join(user_key(user));
+    if !parsed.device_config.trim().is_empty() {
+        let path = resolve_storage_input(state, parsed.device_config.trim())?;
+        if !has_extension(&path, &["xlsx", "xlsm"]) {
+            return Err(format!("设备配置清单只支持 xlsx：{}", parsed.device_config));
+        }
+        ensure_in_user_upload_dir(&path, &offline_import_root, "只能使用当前用户上传的设备配置清单")?;
+        device_config = Some(path);
+    }
     let packages: Vec<PathBuf> = if !parsed.files.is_empty() {
         let mut list = Vec::new();
-        let offline_import_root = storage_import_root(state)
-            .join(safe_segment("offline"))
-            .join(user_key(user));
         for rel in &parsed.files {
             let path = resolve_storage_input(state, rel)?;
+            // files 里若混进 xlsx，按设备配置清单处理，不当压缩包
+            if has_extension(&path, &["xlsx", "xlsm"]) {
+                ensure_in_user_upload_dir(
+                    &path,
+                    &offline_import_root,
+                    "只能使用当前用户上传的设备配置清单",
+                )?;
+                if device_config.is_none() {
+                    device_config = Some(path);
+                }
+                continue;
+            }
             if !has_extension(&path, &["zip"]) {
                 return Err(format!("只支持 zip 文件：{rel}"));
             }
@@ -2692,6 +3782,16 @@ fn execute_offline(
         )?]
     };
     prune_user_artifacts(state, job_id, user, &root);
+    if mode == "m" || mode == "h" {
+        match device_config {
+            Some(ref path) => append_job_log(
+                state,
+                job_id,
+                &format!("设备配置清单：{}", path.display()),
+            ),
+            None => append_job_log(state, job_id, "未提供设备配置清单，点位名称使用包内原生值"),
+        }
+    }
     if packages.len() > 1 {
         append_job_log(
             state,
@@ -2858,6 +3958,10 @@ fn execute_offline(
             "--state-dir".to_owned(),
             path_env(&state_dir),
         ]);
+        if let Some(ref sheet) = device_config {
+            args.push("--device-config".to_owned());
+            args.push(path_env(sheet));
+        }
     }
     if mode == "y" {
         args.push("--no-split".to_owned());
@@ -3871,7 +4975,7 @@ fn run_python_with_env(
 
     let exit_code = loop {
         while let Ok(line) = receiver.try_recv() {
-            append_job_log(state, job_id, &line);
+            handle_job_output_line(state, job_id, &line);
         }
         if job_cancel_requested(state, job_id) {
             append_job_log(state, job_id, "检测到终止请求，正在关闭子流程...");
@@ -3884,7 +4988,7 @@ fn run_python_with_env(
         match child.try_wait() {
             Ok(Some(status)) => {
                 while let Ok(line) = receiver.try_recv() {
-                    append_job_log(state, job_id, &line);
+                    handle_job_output_line(state, job_id, &line);
                 }
                 break status.code().unwrap_or(1);
             }
@@ -3896,7 +5000,7 @@ fn run_python_with_env(
     };
     set_job_process_id(state, job_id, None);
     while let Ok(line) = receiver.recv_timeout(Duration::from_millis(50)) {
-        append_job_log(state, job_id, &line);
+        handle_job_output_line(state, job_id, &line);
     }
     if exit_code == 0 {
         Ok(0)
@@ -4218,6 +5322,36 @@ fn terminate_process(process_id: u32) -> Result<(), String> {
 fn process_is_alive_unix(process_id: u32) -> bool {
     let path = format!("/proc/{process_id}");
     std::path::Path::new(&path).exists()
+}
+
+/// 批量推理的进度协议：子进程向 stdout 打印 `@@PROGRESS done total label`。
+/// 命中时只更新任务进度，不写进运行日志，避免刷屏。
+fn parse_progress_line(text: &str) -> Option<(u64, u64, String)> {
+    let rest = text.trim().strip_prefix("@@PROGRESS")?.trim();
+    let mut parts = rest.splitn(3, ' ');
+    let done = parts.next()?.trim().parse::<u64>().ok()?;
+    let total = parts.next()?.trim().parse::<u64>().ok()?;
+    let label = parts.next().unwrap_or("").trim().to_owned();
+    Some((done, total, label))
+}
+
+fn set_job_progress(state: &AppState, id: &str, done: u64, total: u64, label: &str) {
+    let mut jobs = state.jobs.lock().unwrap();
+    if let Some(job) = jobs.get_mut(id) {
+        job.progress = Some(JobProgress {
+            done,
+            total,
+            label: label.to_owned(),
+        });
+    }
+}
+
+fn handle_job_output_line(state: &AppState, id: &str, line: &str) {
+    if let Some((done, total, label)) = parse_progress_line(line) {
+        set_job_progress(state, id, done, total, &label);
+        return;
+    }
+    append_job_log(state, id, line);
 }
 
 fn append_job_log(state: &AppState, id: &str, text: &str) {
@@ -4754,8 +5888,11 @@ fn validate_upload_file(model: &str, slot: &str, filename: &str) -> Result<(), S
     match model {
         "log" if extension == "txt" => Ok(()),
         "log" => Err("日志转换只能上传 txt 文件".to_owned()),
-        "offline" if extension == "zip" => Ok(()),
-        "offline" => Err("离线包工具只能上传 zip 压缩包".to_owned()),
+        // 离线包工具：多个 zip 待处理包 + 可选 1 个 xlsx/xlsm 设备配置清单
+        "offline" if matches!(extension.as_str(), "zip" | "xlsx" | "xlsm") => Ok(()),
+        "offline" => {
+            Err("离线包工具只能上传 zip 压缩包，以及 1 个 xlsx 设备配置清单".to_owned())
+        }
         "weekly" if extension == "xlsx" => Ok(()),
         "weekly" => Err("周报只能上传 result-2.xlsx 格式的 xlsx 文件".to_owned()),
         "trueno"
@@ -4911,6 +6048,11 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
                 .any(|item| value.eq_ignore_ascii_case(item))
         })
         .unwrap_or(false)
+}
+
+/// 离线包模块里的设备配置清单（1 个 xlsx/xlsm，与 zip 成对上传）。
+fn upload_is_device_config(filename: &str) -> bool {
+    has_extension(Path::new(filename), &["xlsx", "xlsm"])
 }
 
 fn resolve_offline_config(
@@ -6289,6 +7431,44 @@ mod tests {
 
     fn authority() -> crate::authority::AuthorityConfig {
         crate::authority::AuthorityConfig::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+    }
+
+    #[test]
+    fn local_batch_dir_requires_pick_and_scans_preview() {
+        let root = temp_root("local_batch_dir");
+        fs::create_dir_all(root.join("isolar_glkg")).unwrap();
+        fs::create_dir_all(root.join("switch_pgxnbs_p/nested")).unwrap();
+        fs::create_dir_all(root.join("misc")).unwrap();
+        fs::write(root.join("isolar_glkg/a.jpg"), b"x").unwrap();
+        fs::write(root.join("isolar_glkg/b.PNG"), b"x").unwrap();
+        fs::write(root.join("isolar_glkg/readme.txt"), b"x").unwrap();
+        fs::write(root.join("switch_pgxnbs_p/nested/c.webp"), b"x").unwrap();
+        fs::write(root.join("misc/d.jpg"), b"x").unwrap();
+
+        // 未经系统目录选择框登记的路径一律拒绝（防止远端传任意服务端路径）
+        assert!(resolve_local_batch_dir(&root.to_string_lossy()).is_err());
+
+        remember_local_batch_dir(&root);
+        let quoted = format!("\"{}\"", root.to_string_lossy());
+        let resolved = resolve_local_batch_dir(&quoted).unwrap();
+        assert_eq!(resolved, plain_windows_path(&root.canonicalize().unwrap()));
+
+        let (folders, images) = scan_local_batch_dir(&resolved);
+        assert_eq!(images, 4);
+        let names: Vec<&str> = folders.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["isolar_glkg", "misc", "switch_pgxnbs_p"]);
+        assert_eq!(folders[0].1, 2);
+        assert_eq!(folders[2].1, 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn local_batch_dir_rejects_relative_and_missing() {
+        assert!(resolve_local_batch_dir("").is_err());
+        assert!(resolve_local_batch_dir("model/trueno3_src-master-0.0.10").is_err());
+        let missing = temp_root("local_batch_missing").join("nope");
+        remember_local_batch_dir(&missing);
+        assert!(resolve_local_batch_dir(&missing.to_string_lossy()).is_err());
     }
 
     #[test]

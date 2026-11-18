@@ -95,14 +95,43 @@ def setup_logging(log_path: str) -> None:
     )
 
 
+REPORT_SHEET = "核算报告"      # checklist_style: classic
+MODE2_SHEET = "审核报告"       # checklist_style: mode2
+MODE2_ORIG_COL = 7             # 「原图」列（G，1-based）
+MODE2_DETAIL_START_ROW = 11    # 明细数据起始行
+
+
+def workbook_kind(path: Path) -> str | None:
+    """识别清单类型：classic → 核算报告，mode2 → 审核报告。"""
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True)
+    except Exception as exc:
+        logging.warning("探测清单工作表失败: %s (%s)", path, exc)
+        return None
+    try:
+        if REPORT_SHEET in wb.sheetnames:
+            return "classic"
+        if MODE2_SHEET in wb.sheetnames:
+            return "mode2"
+        return None
+    finally:
+        wb.close()
+
+
 def find_latest_checklist(newwrap_dir: Path, output_dir: Path | None) -> Path | None:
     for root in (newwrap_dir, output_dir):
         if root is None or not root.is_dir():
             continue
         candidates = [p for p in root.rglob("*-清单.xlsx") if p.is_file()]
-        if candidates:
-            candidates.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
-            return candidates[0]
+        if not candidates:
+            continue
+        candidates.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for candidate in candidates:
+            kind = workbook_kind(candidate)
+            if kind is not None:
+                logging.info("选中清单（%s）: %s", kind, candidate)
+                return candidate
+            logging.info("跳过结构无法识别的清单: %s", candidate)
     return None
 
 
@@ -147,6 +176,85 @@ def collect_checklist_images(ws) -> list[Path]:
     return images
 
 
+def extract_mode2_original_images(wb, xlsx_path: Path, limit: int = 3) -> list[Path]:
+    """从 mode2 清单「原图」列（G）取出嵌入图片，最多 limit 张。
+
+    mode2 的明细图是直接嵌入表格的（非超链接），只能从 xlsx 的 drawing
+    锚点反查：锚点列为 G 且行号落在明细区内即视为原图。
+    """
+    if MODE2_SHEET not in wb.sheetnames:
+        return []
+    ws = wb[MODE2_SHEET]
+    anchored: list[tuple[int, object]] = []
+    for img in getattr(ws, "_images", None) or []:
+        frm = getattr(getattr(img, "anchor", None), "_from", None)
+        row = getattr(frm, "row", None)
+        col = getattr(frm, "col", None)
+        if row is None or col is None:
+            continue
+        if col != MODE2_ORIG_COL - 1:                 # 0-based
+            continue
+        if row + 1 < MODE2_DETAIL_START_ROW:          # 明细表头以上不算
+            continue
+        anchored.append((row, img))
+    if not anchored:
+        return []
+
+    anchored.sort(key=lambda item: item[0])
+    out_dir = xlsx_path.parent / ".workload_images"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for seq, (_, img) in enumerate(anchored[:limit], 1):
+        try:
+            data = img._data()
+        except Exception as exc:
+            logging.warning("读取 mode2 内嵌原图失败（第 %s 张）: %s", seq, exc)
+            continue
+        fmt = str(getattr(img, "format", "") or "jpeg").lower()
+        suffix = ".jpg" if fmt in ("jpeg", "jpg") else f".{fmt}"
+        dst = out_dir / f"mode2_orig_{seq}{suffix}"
+        try:
+            dst.write_bytes(data)
+            paths.append(dst)
+        except OSError as exc:
+            logging.warning("导出 mode2 原图失败: %s (%s)", dst, exc)
+    logging.info("mode2 清单提取原图 %s 张（G 列候选 %s 张）", len(paths), len(anchored))
+    return paths
+
+
+def parse_mode2_checklist(wb, xlsx_path: Path) -> dict | None:
+    """解析 mode2「审核报告」：站点 B3、执行时间 B5、统计概况 B6、结论 B7。"""
+    ws = wb[MODE2_SHEET]
+    station_name = str(ws["B3"].value or "").strip()
+    if not station_name:
+        station_name = str(ws["B2"].value or "").strip()   # 任务名称兜底
+    if not station_name:
+        logging.warning("mode2 清单缺少站点名（B3/B2 均为空）: %s", xlsx_path)
+        return None
+
+    summary = str(ws["B6"].value or "")
+    m = re.search(r"总任务数量\s*(\d+)\s*条", summary)
+    point_count = int(m.group(1)) if m else 0
+
+    m3 = re.search(r"准确率\s*([\d.]+)\s*%", summary)
+    accuracy = f"{m3.group(1)}%" if m3 else ""
+
+    situation = str(ws["B7"].value or "").strip()
+
+    run_time = str(ws["B5"].value or "").strip()
+    md = re.match(r"(\d{4}-\d{2}-\d{2})", run_time)
+    exec_date = md.group(1) if md else datetime.now().strftime("%Y-%m-%d")
+
+    return {
+        "station_name": station_name,
+        "point_count": point_count,
+        "situation": situation,
+        "accuracy": accuracy,
+        "exec_date": exec_date,
+        "images": extract_mode2_original_images(wb, xlsx_path),
+    }
+
+
 def parse_checklist(xlsx_path: Path) -> dict | None:
     try:
         wb = openpyxl.load_workbook(xlsx_path, data_only=True)
@@ -154,7 +262,13 @@ def parse_checklist(xlsx_path: Path) -> dict | None:
         logging.warning("打开清单失败: %s (%s)", xlsx_path, exc)
         return None
     try:
-        ws = wb["核算报告"] if "核算报告" in wb.sheetnames else wb.active
+        if MODE2_SHEET in wb.sheetnames and REPORT_SHEET not in wb.sheetnames:
+            return parse_mode2_checklist(wb, xlsx_path)
+        if REPORT_SHEET not in wb.sheetnames:
+            logging.warning("清单不含「%s」/「%s」工作表，跳过: %s",
+                            REPORT_SHEET, MODE2_SHEET, xlsx_path)
+            return None
+        ws = wb[REPORT_SHEET]
         station_name = str(ws["B2"].value or "").strip()
         if not station_name:
             logging.warning("清单缺少站点名（B2 为空）: %s", xlsx_path)
@@ -162,7 +276,11 @@ def parse_checklist(xlsx_path: Path) -> dict | None:
 
         b7 = str(ws["B7"].value or "")
         m = re.search(r"总点位\s*(\d+)\s*个", b7)
-        point_count = int(m.group(1)) if m else 0
+        if m is None:
+            # 结构不符的清单（如 mode2 审核报告）宁可跳过，也不要写入残缺行
+            logging.warning("清单缺少“总点位N个”结构，跳过: %s", xlsx_path)
+            return None
+        point_count = int(m.group(1))
 
         b8 = str(ws["B8"].value or "")
         m2 = re.search(r"一、算法不准[：:]\s*(\{[^}]*\})", b8)
@@ -326,6 +444,61 @@ def find_existing_row(ws, project: str, station: str) -> int | None:
     return None
 
 
+def _is_junk_row(ws, row_idx: int) -> bool:
+    """识别历史误解析留下的残留行。
+
+    误解析 mode2「审核报告」时，执行日期会被写成统计概况的前 10 个字符
+    （如 "总任务数量 868 "），项目名回退成任务名（与站点同值），点位数量为 0。
+    正常写入的行一定有 YYYY-MM-DD 执行日期，因此按此特征识别。
+    """
+    project = str(ws.cell(row_idx, 2).value or "").strip()
+    station = str(ws.cell(row_idx, 3).value or "").strip()
+    if not project or project != station:
+        return False
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", str(ws.cell(row_idx, 10).value or "").strip()):
+        return False
+    if str(ws.cell(row_idx, 9).value or "").strip():    # 当前准确率
+        return False
+    try:
+        points = int(ws.cell(row_idx, 4).value or 0)
+    except (TypeError, ValueError):
+        return False
+    return points == 0
+
+
+def _shift_image_anchors(ws, deleted_row_1based: int) -> None:
+    """删除行后同步上移图片锚点，避免图片错位到相邻行。"""
+    target = deleted_row_1based - 1  # openpyxl 锚点 0-based
+    for img in getattr(ws, "_images", None) or []:
+        anchor = getattr(img, "anchor", None)
+        for attr in ("_from", "_to"):
+            marker = getattr(anchor, attr, None)
+            row = getattr(marker, "row", None)
+            if row is not None and row >= target:
+                marker.row = max(0, row - 1)
+
+
+def purge_junk_rows(ws) -> int:
+    """清理历史残留行并重排序号；无残留时不做任何改动。"""
+    removed = 0
+    for row_idx in range(ws.max_row, 1, -1):
+        if not _is_junk_row(ws, row_idx):
+            continue
+        logging.info(
+            "清理异常行: 第 %s 行（项目/站点=%s，点位数量=%s）",
+            row_idx,
+            str(ws.cell(row_idx, 2).value or "").strip(),
+            ws.cell(row_idx, 4).value,
+        )
+        _shift_image_anchors(ws, row_idx)
+        ws.delete_rows(row_idx, 1)
+        removed += 1
+    if removed:
+        for seq, row_idx in enumerate(range(2, ws.max_row + 1), 1):
+            ws.cell(row_idx, 1, seq)
+    return removed
+
+
 def append_record(ws, info: dict, project_name: str, copied_images: list[Path]) -> None:
     """同一 sheet 内同一 项目+站点 只保留一行：存在则覆盖，不存在则追加。"""
     project = (project_name or info["station_name"]).strip()
@@ -448,6 +621,30 @@ def cleanup_expired(
                 logging.warning("清理图片目录失败: %s (%s)", img_dir, exc)
 
 
+def purge_week_sheets(wb) -> int:
+    removed = 0
+    for name in list(wb.sheetnames):
+        if sheet_week_monday(name) is None:
+            continue
+        removed += purge_junk_rows(wb[name])
+    return removed
+
+
+def repair_record_file(record_file: Path) -> None:
+    """本轮没有可写入的核算报告时，仍清理一次历史残留行，避免脏行长期留在表里。"""
+    if not record_file.is_file():
+        return
+    try:
+        wb = openpyxl.load_workbook(record_file)
+    except Exception as exc:
+        logging.warning("清理残留行时打开记录文件失败: %s (%s)", record_file, exc)
+        return
+    removed = purge_week_sheets(wb)
+    if removed:
+        wb.save(record_file)
+        logging.info("已从 %s 清理 %s 行历史残留数据", record_file, removed)
+
+
 def main() -> int:
     args = parse_args()
     setup_logging(args.log)
@@ -461,14 +658,16 @@ def main() -> int:
 
     checklist = find_latest_checklist(newwrap_dir, output_dir)
     if checklist is None:
-        logging.warning("未找到 *-清单.xlsx（newwrap=%s output=%s），跳过",
+        logging.warning("未找到可解析的清单（核算报告/审核报告；newwrap=%s output=%s），跳过写入",
                         newwrap_dir, output_dir)
+        repair_record_file(record_file)
         return 0
     logging.info("使用清单: %s", checklist)
 
     info = parse_checklist(checklist)
     if info is None:
-        logging.warning("清单解析失败，跳过")
+        logging.warning("清单解析失败，跳过写入")
+        repair_record_file(record_file)
         return 0
 
     project_name = lookup_project(project_db, info["station_name"]) if project_db else ""
@@ -483,6 +682,7 @@ def main() -> int:
 
     wb = load_or_create_workbook(record_file)
     ws = ensure_week_sheet(wb, week_key)
+    purge_week_sheets(wb)
     refresh_existing_row_styles(ws)
 
     project_key = (project_name or info["station_name"]).strip()

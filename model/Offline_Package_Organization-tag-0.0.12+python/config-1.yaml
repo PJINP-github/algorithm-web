@@ -2,7 +2,16 @@
 split_limit: 3500
 
 # result-2.xlsx 算法类别比对源文件。
-result2_xlsx_path: '../../Weekly-Report-Print-tag-0.0.8+python/date_review/0Work/result-2.xlsx'
+result2_xlsx_path: '../Weekly-Report-Print-tag-0.0.8+python/date_review/0Work/result-2.xlsx'
+
+# 上面路径失效时的补充搜索位置（按顺序，支持 * 通配，相对本配置文件所在目录）。
+# 只采用「该站点在 result-2.xlsx 里确实有算法明细」的文件；'-'、'10个' 这类占位/统计值不算明细，
+# 都不会参与算法差异比对。命中后会按修改时间新→旧挑选。
+result2_xlsx_search_paths:
+  - '../Weekly-Report-Print-tag-0.0.8+python/date_review/0Work/result-2.xlsx'
+  - '../Weekly-Report-Print-tag-0.0.8+python/date_review/portal_data/*/result-2.xlsx'
+  - '../../sources/produced/weekly/*/work/result-2.xlsx'
+
 
 # result-2.xlsx 算法名称到清单算法名称的兼容匹配。
 # target 是清单中的算法名称，matches 是 result-2.xlsx 中允许的写法。
@@ -110,6 +119,12 @@ default_zoom: 1
 # 是否默认使用 OpenCV 绘制的标定框图，true 为默认显示标定图，false 为默认原图。
 Draw_a_calibration_box_in_OpenCV: true
 # === /patch-draw-calib-default ===
+# === patch-calib-box-color ===
+# 标注页标定框（OpenCV 绘制）颜色：blue / green / red / yellow / purple，或 #RRGGBB。
+calib_box_color: "#1F84DD"
+# 标定框线宽（像素）。
+calib_box_thickness: 2
+# === /patch-calib-box-color ===
 
 # Web 是否显示“按时点击”按钮和 ms 下拉框。
 # 只有 yes 才显示；其他值都会隐藏且禁用，避免客户看到。
@@ -118,6 +133,17 @@ show_auto_click: yes
 # Web 是否显示“一键为对”按钮。
 # 只有 yes 才显示；按钮只会把当前 algoType 类别全部判定为“对”，然后跳到下一个类别。
 show_mark_all_correct: yes
+
+# 导出前是否提示「存在异常点位」。
+# yes：还有未处理的异常点位时，首次点击「导出压缩」只弹提示（3 秒倒计时），15 秒内再点一次才真正导出。
+# no ：不弹提示、不做冷却，点击「导出压缩」直接导出。
+export_confirm_abnormal: yes
+
+# 辅助原图包 orig_images-*.zip 的导出范围（只有含 detail_*.zip 的包才会生成）：
+# 0 = 只导出判定为「错」(auditStatus=2) 的点位（默认）
+# 1 = 只导出判定为「问题图片」(auditStatus=3) 的点位，含偏移/模糊/遮掩三对象标记
+# 2 = 「错」和「问题图片」都导出
+orig_images_export_mode: 0
 
 # Web“按时点击”的可选时间，单位 ms；页面默认选择第一项。
 auto_click_times_ms:
@@ -215,7 +241,7 @@ Assess_the_situation:
   - situation: 算法不准
     Recognitio_Result:
       Result: 识别为空
-      resolve: 1.确定预置位标定是否正常 2.确保标定无问题的前提下，重新采集图片交予算法训练，预计下周更新优化
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
 
 
   - situation: 算法不准
@@ -226,17 +252,17 @@ Assess_the_situation:
   - situation: 算法不准
     Recognitio_Result:
       Result: 正常
-      resolve: 1.确定预置位标定是否正常 2.确保标定无问题的前提下，重新采集图片交予算法训练，预计下周更新优化
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
 
   - situation: 算法不准
     Recognitio_Result:
       Result: 分析失败
-      resolve: 1.确定预置位标定是否正常 2.确保标定无问题的前提下，重新采集图片交予算法训练，预计下周更新优化
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
 
   - situation: 算法不准
     Recognitio_Result:
       Result: 未发现异常
-      resolve: 1.确定预置位标定是否正常 2.确保标定无问题的前提下，重新采集图片交予算法训练，预计下周更新优化
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
 
   - situation: 问题图片
     Recognitio_Result:
@@ -423,6 +449,7 @@ mapping_rules:
 
 # 清单“解决方案”列的下拉选项，按此处顺序显示。
 solution_optional:
+  - 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
   - 1.确定预置位标定是否正常 2.确保标定无问题的前提下，重新采集图片交予算法训练，预计下周更新优化
   - 1.图片存在模糊等影响识别因素 2.轻度模糊可以尝试重新采集，解决稍微模糊时的识别准确率，但是最好直接解决模糊问题，避免偶发性无法捕获图像目标
   - 1.偏移，想办法调整角度，尽可能正面面对识别对象 2.重新标定 3.仍无法识别再采集图片重新训练，但识别效果因为角度不好，缺失识别对象可能识别效果不好
@@ -566,5 +593,4 @@ checklist_chart:
   pie_edge_color: black
   pie_edge_width: 1.0
 
-
-draw_calib_by_default: true
+export_confirm_abnormal: no

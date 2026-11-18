@@ -651,6 +651,56 @@ h3 {
     overflow-wrap: anywhere;
 }
 
+/* ===== 批量推理：进度条 + 结果操作 ===== */
+#job-progress {
+    display: grid;
+    gap: 6px;
+    margin: 0 0 8px;
+}
+
+.job-progress-track {
+    width: 100%;
+    height: 8px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #e3eaf2;
+}
+
+.job-progress-fill {
+    width: 0;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #2f7cf6, #59a6ff);
+    transition: width .25s ease;
+}
+
+.job-progress-text {
+    color: #4a5d70;
+    font-size: 12px;
+}
+
+.trueno-batch-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.trueno-batch-actions button {
+    min-height: 30px;
+    border: 1px solid #bdc8d5;
+    border-radius: 6px;
+    padding: 0 10px;
+    background: #f5f8fb;
+    color: #1c2b36;
+    cursor: pointer;
+}
+
+.trueno-batch-actions button:hover {
+    border-color: #2f7cf6;
+    color: #1f5fd0;
+}
+
 .tool-row label {
     color: #4a5d70;
     font-size: 13px;
@@ -1156,6 +1206,25 @@ button:hover {
 .trueno-result-empty,
 .trueno-result-key {
     color: #aeb5bd;
+}
+
+.job-progress-track {
+    background: #3a3a3a;
+}
+
+.job-progress-text {
+    color: #aeb5bd;
+}
+
+.trueno-batch-actions button {
+    border-color: #515151;
+    color: #e5e7eb;
+    background: #4a4a4a;
+}
+
+.trueno-batch-actions button:hover {
+    border-color: #59a6ff;
+    color: #9dc6ff;
 }
 
 .trueno-result-row {

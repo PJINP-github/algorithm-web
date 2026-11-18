@@ -52,6 +52,24 @@ pub fn build(state: crate::state::AppState) -> axum::Router {
             axum::routing::get(crate::handlers::workspace::trueno_catalog),
         )
         .route(
+            "/api/trueno/batch-upload",
+            axum::routing::post(crate::handlers::workspace::upload_trueno_batch).layer(
+                axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024 * 1024),
+            ),
+        )
+        .route(
+            "/api/trueno/pick-batch-dir",
+            axum::routing::post(crate::handlers::workspace::pick_trueno_batch_dir),
+        )
+        .route(
+            "/api/trueno/open-batch",
+            axum::routing::post(crate::handlers::workspace::open_trueno_batch),
+        )
+        .route(
+            "/api/trueno/batch-file",
+            axum::routing::get(crate::handlers::workspace::download_trueno_batch_file),
+        )
+        .route(
             "/api/weekly/latest-report",
             axum::routing::get(crate::handlers::workspace::weekly_latest_report),
         )

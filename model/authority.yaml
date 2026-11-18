@@ -305,6 +305,12 @@ Document_display:
     class: examine
     notes: 该文件可供查看标注任务需要更新到算法模型的进度
 
+  - file: sources/tools/20261117-algo_tool_x86.tar.gz
+    desc: 离线站点-算法采集-tag-修复日志取用错误
+    class: upgrade
+    notes: 该文件可供算法系统配置对应点位图片的离线包采集工具 
+    #[1.准确率审核展示的是所有请求算法的记录，可以看标定框和算法识别顺序和框 2.采集可以从请求记录里直接采集原图 3.测试可以上传图片测试，红外双光也适配了算法授权，授权可以直接在这完成 4.模型更新，支持直接导入压缩包和模型文件，一键更新，华为显卡会自动量化]
+
   - file: sources/tools/20260820-arm-tool.tar.gz
     desc: 离线站点-升级2233-tool包-arm结构-tag+0820
     class: upgrade
@@ -354,11 +360,6 @@ Document_display:
     class: upgrade
     notes: 该文件可供巡视系统配置为中广核配置PostSQL和MySQL数据库所属的站点升级所需前端
 
-  - file: sources/tools/20261112-algo_tool_x86.tar.gz
-    desc: 离线站点-机械狗-采集-tag-初始接触版本
-    class: upgrade
-    notes: 该文件可供巡视系统配置对应机器狗的离线包采集工具 
-    #[1.准确率审核展示的是所有请求算法的记录，可以看标定框和算法识别顺序和框 2.采集可以从请求记录里直接采集原图 3.测试可以上传图片测试，红外双光也适配了算法授权，授权可以直接在这完成 4.模型更新，支持直接导入压缩包和模型文件，一键更新，华为显卡会自动量化]
 
   - file: sources/tools/algokit/algokit.zip
     desc: 在线上传-通用算法主机接收端-需配置
@@ -746,6 +747,22 @@ Trueno_Points:
   # 是否显示推理结果面板。默认 false，只看推理图上的标注即可。
   show_result: true
 
+# 模型推理 → 导入目录：批量推理统计表（xlsx）的嵌图设置。
+# 表格会在「最高置信度」与「结果摘要」之间插入「原图」「推理图」两列。
+#  - embed_images：总开关，false 时只写文字列
+#  - max_side：嵌入图片的长边像素（精度）。0 = 保持原尺寸；越小表格越轻
+#  - format：png（无损，默认）/ jpeg（有损，体积小）
+#  - compress_level：PNG 压缩级别 0-9（无损，越大体积越小、写入越慢）
+#  - jpeg_quality：JPEG 质量 40-100，仅 format=jpeg 生效
+#  - embed_image_limit：最多为多少行嵌图，0 = 不限制（图多时建议设上限）
+Trueno_Batch_Stats:
+  embed_images: true
+  max_side: 320
+  format: png
+  compress_level: 6
+  jpeg_quality: 88
+  embed_image_limit: 0
+
 # === appended by patch-storage-paths ===
 # 导入/产出目录（相对项目根）。前端可见路径相对项目根。
 Storage:
@@ -988,6 +1005,16 @@ Offline_Review:
   # === patch-abnormal-hotkey ===
   # 绑定异常状态快捷键（默认小键盘点 .）
   abnormal_hotkey: "."
+  # === patch-abnormal-type-hotkeys ===
+  # 偏移 / 模糊 / 遮掩 三个按钮的快捷键：与点击按钮完全等价
+  # （绑定原因 + 判定为「问题图片」+ 自动跳下一个；再按同一个键 = 解除绑定）
+  abnormal_hotkeys:
+    offset: "z"
+    blur: "x"
+    occlusion: "c"
+  # 清空当前点位状态（回到「未标注」并解绑原因），默认空格；写成 "" 可禁用
+  clear_status_hotkey: " "
+  # === /patch-abnormal-type-hotkeys ===
   # === patch-checklist-style ===
   # classic = 原来的“核算报告”宽表样式
   # mode2 = 分 Sheet 的统计报表样式（含原图/结果图对比）

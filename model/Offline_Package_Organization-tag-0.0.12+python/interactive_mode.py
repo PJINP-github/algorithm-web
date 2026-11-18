@@ -4,6 +4,7 @@ import copy
 from collections import Counter
 from dataclasses import dataclass
 import errno
+import glob
 import html
 import hashlib
 import ipaddress
@@ -150,6 +151,70 @@ def load_authority_abnormal_hotkey(model_root: Path) -> str:
     if not isinstance(block, dict):
         return "."
     return str(block.get("abnormal_hotkey", ".")).strip() or "."
+
+
+# === patch-abnormal-type-hotkeys ===
+# 偏移 / 模糊 / 遮掩 三个按钮的快捷键（authority.yaml -> Offline_Review.abnormal_hotkeys）
+ABNORMAL_TYPE_KEYS: tuple[tuple[str, str], ...] = (
+    ("offset", "偏移"),
+    ("blur", "模糊"),
+    ("occlusion", "遮掩"),
+)
+DEFAULT_ABNORMAL_TYPE_HOTKEYS = {"offset": "z", "blur": "x", "occlusion": "c"}
+DEFAULT_CLEAR_STATUS_HOTKEY = " "
+
+
+def _normalize_hotkey_text(value: Any) -> str:
+    """把配置里的键位写法统一：space/空格 → 单个空格；其余原样返回。"""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return ""
+    text = str(value)
+    if text.strip().lower() in ("space", "spacebar", "空格"):
+        return " "
+    return text
+
+
+def load_authority_abnormal_type_hotkeys(model_root: Path) -> dict[str, str]:
+    """读取 Offline_Review.abnormal_hotkeys（偏移/模糊/遮掩）与 clear_status_hotkey。
+
+    返回 {"offset": ..., "blur": ..., "occlusion": ..., "clear": ...}。
+    - abnormal_hotkeys 缺省或某键留空 → 用默认 z / x / c；
+    - clear_status_hotkey 缺省 → 空格；显式写成空串表示禁用；
+    - 键名也接受中文（偏移/模糊/遮掩）。
+    """
+    result = dict(DEFAULT_ABNORMAL_TYPE_HOTKEYS)
+    result["clear"] = DEFAULT_CLEAR_STATUS_HOTKEY
+
+    project_root = Path(model_root).resolve().parent.parent
+    authority_path = project_root / "model" / "authority.yaml"
+    if not authority_path.is_file():
+        return result
+    try:
+        import yaml
+        data = yaml.safe_load(authority_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception:
+        return result
+    if not isinstance(data, dict):
+        return result
+    block = data.get("Offline_Review") or {}
+    if not isinstance(block, dict):
+        return result
+
+    configured = block.get("abnormal_hotkeys")
+    if isinstance(configured, dict):
+        for key, alias in ABNORMAL_TYPE_KEYS:
+            raw = configured.get(key, configured.get(alias))
+            text = _normalize_hotkey_text(raw)
+            if text.strip():
+                result[key] = text
+
+    if "clear_status_hotkey" in block:
+        result["clear"] = _normalize_hotkey_text(block.get("clear_status_hotkey"))
+    return result
+
+# === /patch-abnormal-type-hotkeys ===
 
 
 def load_authority_auto_offset_threshold(model_root: Path) -> float:
@@ -474,6 +539,19 @@ AUTO_CLICK_TIMES_KEY = "auto_click_times_ms"
 SHOW_AUTO_CLICK_KEY = "show_auto_click"
 SHOW_MARK_ALL_CORRECT_KEY = "show_mark_all_correct"
 SHOW_MARK_SAME_RECOGNITION_KEY = "show_mark_same_recognition"
+# 导出前是否校验“存在异常点位”：yes=首次点击只提示（3s 倒计时）、15s 内二次点击才导出；
+# no=不做任何提示与冷却，点击「导出压缩」直接导出。
+EXPORT_CONFIRM_ABNORMAL_KEY = "export_confirm_abnormal"
+# 辅助原图包 orig_images-*.zip 的导出范围：
+# 0=只导出判定为「错」的点位（默认）  1=只导出判定为「问题图片」的点位（含偏移/模糊/遮掩三对象）
+# 2=两者都导出
+ORIG_IMAGES_EXPORT_MODE_KEY = "orig_images_export_mode"
+ORIG_IMAGES_EXPORT_MODE_DEFAULT = 0
+ORIG_IMAGES_EXPORT_MODE_STATUSES: dict[int, tuple[int, ...]] = {
+    0: (2,),
+    1: (3,),
+    2: (2, 3),
+}
 WEB_HOTKEYS_KEY = "web_hotkeys"
 NEW_KEYWORDS_KEY = "newkeywords"
 DEFAULT_WRONG_KEY = "default_wrong_keywords"
@@ -485,8 +563,11 @@ SHOW_ALGORITHM_NORMAL_KEY = "show_algorithm_normal"
 CHECKLIST_IMAGE_WIDTH_ENABLED_KEY = "checklist_image_width_enabled"
 ALGO_MAPPING_RULES_KEY = "mapping_rules"
 RESULT2_XLSX_PATH_KEY = "result2_xlsx_path"
+RESULT2_SEARCH_PATHS_KEY = "result2_xlsx_search_paths"
 RESULT2_ALGORITHM_MAPPING_RULES_KEY = "result2_algorithm_mapping_rules"
 RESULT2_ALGORITHM_COLUMN_INDEX = 8
+# 「算法小类」列里的占位/统计值，不是算法名：'-'、'10个' 之类不参与比对
+RESULT2_PLACEHOLDER_NAMES = {"-", "--", "—", "/", "无", "暂无", "未知", "空", "0"}
 CHECKLIST_TABLE_REPORT_TITLE = "清单表格："
 CHECKLIST_IMAGE_DPI = 96
 CHECKLIST_IMAGE_MIN_WIDTH_PX = 8 / 2.54 * CHECKLIST_IMAGE_DPI
@@ -839,6 +920,27 @@ HTML_PAGE = r"""<!doctype html>
       gap: 2px;
       margin-bottom: 6px;
     }
+    /* === device-point-name-xlsx === */
+    .device-config-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-bottom: 6px;
+      min-height: 20px;
+    }
+    .device-config-row[hidden] { display: none; }
+    .device-config-state {
+      flex: 1;
+      min-width: 0;
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .device-config-state.ok { color: #57d38c; }
+    .device-config-state.warn { color: #f06d73; }
+    /* === /device-point-name-xlsx === */
     .metadata-input {
       width: 100%;
       height: 20px;
@@ -1373,6 +1475,11 @@ HTML_PAGE = r"""<!doctype html>
           <input id="stationSNInput" class="metadata-input" type="text" placeholder="stationSN" title="stationSN" data-field="stationSN" autocomplete="off">
           <input id="stationNameInput" class="metadata-input" type="text" placeholder="stationName" title="stationName" data-field="stationName" autocomplete="off">
         </div>
+        <div id="deviceConfigRow" class="device-config-row" hidden>
+          <button id="deviceConfigButton" class="label small-btn" type="button" title="导入「电力设备配置*.xlsx」：按设备点位ID显示设备点位名称">设备配置清单</button>
+          <span id="deviceConfigState" class="device-config-state">未导入</span>
+          <input id="deviceConfigInput" type="file" accept=".xlsx,.xlsm" hidden>
+        </div>
         <div id="recognitionEditor" class="recognition-editor">
             <input id="editRecognitionInput" class="metadata-input" type="text" placeholder="修改识别结果" autocomplete="off">
             <button id="editRecognitionButton" type="button">确定</button>
@@ -1465,7 +1572,7 @@ HTML_PAGE = r"""<!doctype html>
       <button id="wrongMarkedButton" title="跳到当前类别已标注为错的图片" hidden>跳到标注为错:0/0</button>
       <button id="problemMarkedButton" title="跳到当前类别已标注为问题图片的点位" hidden>跳到问题图片:0/0</button>
       <button id="sameRecognitionUnmarkedButton" title="跳到当前识别结果类别最左侧图片" hidden>分析类别跳转</button>
-      <button id="abnormalJumpButton" title="跳到异常且未选状态的点位" hidden>异常点位跳转</button>
+      <button id="abnormalJumpButton" title="跳到「问题图片」且未选三状态的点位" hidden>异常点位跳转</button>
       <button id="sameRecognitionMarkButton" title="批量标注当前识别结果类别中未确认的点位" hidden>批量标注</button>
       <select id="sameRecognitionMarkSelect" aria-label="批量标注结果" hidden>
         <option value="1">对</option>
@@ -1496,6 +1603,7 @@ HTML_PAGE = r"""<!doctype html>
       pointNameEndCharacters: 0,
       pointNameEndCharacterColor: "",
       exitAfterExport: false,
+      exportConfirmAbnormal: true,
       defaultWrongKeywords: [],
       defaultProblemKeywords: [],
       autoClickTimes: [],
@@ -1518,13 +1626,49 @@ HTML_PAGE = r"""<!doctype html>
       currentCalibKey: "",
       boxDrag: null,
       drawCalibByDefault: false,
-      abnormalHotkey: "."
+      // === device-point-name-xlsx ===
+      // 仅含 detail_*.zip 的包才启用“点位编码/图片名”回退显示。
+      detailPointNameFallback: false,
+      deviceConfig: null,
+      // === /device-point-name-xlsx ===
+      abnormalHotkey: ".",
+      abnormalHotkeys: {offset: "z", blur: "x", occlusion: "c", clear: " "}
     };
 
     const $ = (id) => document.getElementById(id);
     const currentCategory = () => app.categories[app.categoryIndex];
     const currentItem = () => currentCategory()?.images[app.imageIndex];
     const hotkeyMatches = (event, action) => app.webHotkeys[action] && event.key === app.webHotkeys[action];
+
+    // === patch-abnormal-type-hotkeys ===
+    // 偏移/模糊/遮掩：authority.yaml 可配（默认 z/x/c）；空格清空当前点位状态
+    const ABNORMAL_TYPE_BY_KEY = {offset: "偏移", blur: "模糊", occlusion: "遮掩"};
+    function normalizeHotkeyKey(value) {
+      const text = String(value ?? "");
+      if (text === "Spacebar") return " ";
+      if (text.length === 1) return text.toLowerCase();
+      return text;
+    }
+    function abnormalTypeByHotkey(key) {
+      const pressed = normalizeHotkeyKey(key);
+      if (!pressed) return "";
+      for (const name of Object.keys(ABNORMAL_TYPE_BY_KEY)) {
+        const configured = normalizeHotkeyKey(app.abnormalHotkeys?.[name] || "");
+        if (configured && configured === pressed) return ABNORMAL_TYPE_BY_KEY[name];
+      }
+      return "";
+    }
+    function hotkeyHintForType(type) {
+      const name = Object.keys(ABNORMAL_TYPE_BY_KEY).find(key => ABNORMAL_TYPE_BY_KEY[key] === type);
+      if (!name) return "";
+      const value = String(app.abnormalHotkeys?.[name] || "");
+      if (!value) return "";
+      return value === " " ? "空格" : value.toUpperCase();
+    }
+    function abnormalHotkeyAllowed(event) {
+      return !event.ctrlKey && !event.altKey && !event.metaKey;
+    }
+    // === /patch-abnormal-type-hotkeys ===
     const statusText = (value) => ({0: "未标注", 1: "对", 2: "错", 3: "问题图片"}[value] || "未标注");
     const suggestedStatus = (item) => {
       if (!item || item.auditStatus !== 0) return item ? item.auditStatus : 0;
@@ -1628,7 +1772,10 @@ HTML_PAGE = r"""<!doctype html>
 
     function categoryHasUnprocessedAbnormal(category) {
       if (!category) return false;
-      return category.images.some(it => (it.auditStatus === 2 || it.auditStatus === 3) && !it.abnormal_type);
+      // === patch-abnormal-scope-only-problem ===
+      // 三状态只属于「问题图片」(3)；「错」(2) 默认不带原因，不再算未处理异常
+      return category.images.some(it => it.auditStatus === 3 && !it.abnormal_type);
+      // === /patch-abnormal-scope-only-problem ===
     }
 
     function firstUnmarkedIndex(category) {
@@ -1755,12 +1902,23 @@ HTML_PAGE = r"""<!doctype html>
       app.pointNameEndCharacters = Number(state.pointNameEndCharacters || 0);
       app.pointNameEndCharacterColor = String(state.pointNameEndCharacterColor || "");
       app.exitAfterExport = state.exitAfterExport === true;
+      app.exportConfirmAbnormal = state.exportConfirmAbnormal !== false;
       const refPanelWidth = Number(state.refPanelWidth || 120);
       if (refPanelWidth >= 80) {
         document.documentElement.style.setProperty("--ref-width", refPanelWidth + "px");
       }
       app.drawCalibByDefault = state.drawCalibByDefault === true;
+      app.detailPointNameFallback = state.detailPointNameFallback === true;
+      app.deviceConfig = state.deviceConfig && typeof state.deviceConfig === "object" ? state.deviceConfig : null;
+      refreshDeviceConfigRow();
       app.abnormalHotkey = String(state.abnormalHotkey || ".");
+      const abnormalHotkeys = state.abnormalHotkeys && typeof state.abnormalHotkeys === "object" ? state.abnormalHotkeys : {};
+      app.abnormalHotkeys = {
+        offset: String(abnormalHotkeys.offset ?? "z"),
+        blur: String(abnormalHotkeys.blur ?? "x"),
+        occlusion: String(abnormalHotkeys.occlusion ?? "c"),
+        clear: abnormalHotkeys.clear === undefined ? " " : String(abnormalHotkeys.clear),
+      };
       app.defaultWrongKeywords = Array.isArray(state.defaultWrongKeywords) ? state.defaultWrongKeywords : [];
       app.defaultProblemKeywords = Array.isArray(state.defaultProblemKeywords) ? state.defaultProblemKeywords : [];
       app.showAutoClick = state.showAutoClick === true;
@@ -1913,8 +2071,9 @@ HTML_PAGE = r"""<!doctype html>
         input.dataset.full = fullText;
       }
 
-      $("pointName").innerHTML = renderPointName(item.pointName || "(未命名点位)");
-      $("pointName").title = String(item.pointName || "");
+      const pointLabel = pointDisplayName(item);
+      $("pointName").innerHTML = renderPointName(pointLabel);
+      $("pointName").title = pointLabel === "(未命名点位)" ? "" : pointLabel;
       $("recognitionText").innerHTML = renderRecognition(item.recognition_display ?? item.recognition ?? "-");
       $("imageCounter").textContent = `${app.imageIndex + 1} / ${category.images.length}`;
       $("categoryCounter").textContent = `类别点位 ${category.completed}/${category.images.length}`;
@@ -1956,6 +2115,9 @@ HTML_PAGE = r"""<!doctype html>
         <span class="label current">${escapeHtml(statusText(app.draftStatus))}</span>
         <span class="label status-${item.auditStatus}">已确认: ${escapeHtml(statusText(item.auditStatus))}</span>
       `;
+      // 先确定标定框开关状态（含 drawCalibByDefault 默认值），再据此决定图片地址，
+      // 否则切换点位时用的是上一张的旧状态，导致默认标定图不生效。
+      renderDetailIou(item);
       const image = $("mainImage");
       const useInfer = item.inferred === true;
       let baseSrc = useInfer
@@ -1966,8 +2128,13 @@ HTML_PAGE = r"""<!doctype html>
       if (btn && !btn.hidden && btn.dataset.mode === "calib") {
          baseSrc = `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
       }
-      image.src = `${baseSrc}?t=${Date.now()}`;
-      image.alt = item.pointName || item.imageName || "点位图片";
+      // 同一张图重复 render（标注后刷新状态等）不再重设 src：
+      // 否则浏览器会取消上一个还没下载完的请求，服务端写 socket 时报 WinError 10053。
+      if (image.dataset.baseSrc !== baseSrc) {
+         image.dataset.baseSrc = baseSrc;
+         image.src = `${baseSrc}?t=${Date.now()}`;
+      }
+      image.alt = pointDisplayName(item);
       image.hidden = false;
       $("emptyImage").hidden = true;
       const vk = viewKey(category, item);
@@ -2010,7 +2177,6 @@ HTML_PAGE = r"""<!doctype html>
       $("exportButton").hidden = !allDone();
       $("exportButton").classList.toggle("ready", allDone());
       refreshAutoClickUI();
-      renderDetailIou(item);
     }
 
     /* === patch-detail-iou === */
@@ -2023,6 +2189,7 @@ HTML_PAGE = r"""<!doctype html>
       
       if (!item || typeof item.detail_iou !== "number") {
         container.hidden = true;
+        if (btn) btn.hidden = true;
         return;
       }
       container.hidden = false;
@@ -2033,7 +2200,8 @@ HTML_PAGE = r"""<!doctype html>
       badge.classList.toggle("hit", hit);
       badge.classList.toggle("miss", !hit);
       
-      if (item.has_calib) {
+      // drawCalibByDefault=true 时无论该点位有无标定点，都保留“恢复原图/绘制标定框”入口
+      if (item.has_calib || app.drawCalibByDefault) {
         btn.hidden = false;
         const vk = `${currentCategory()?.algoType}/${item.imageName}`;
         if (btn.dataset.vk !== vk) {
@@ -2047,10 +2215,13 @@ HTML_PAGE = r"""<!doctype html>
       
       const abnormalGroup = $("abnormalGroup");
       if (abnormalGroup) {
-        abnormalGroup.hidden = (item.auditStatus !== 2 && item.auditStatus !== 3);
+        // 三种原因常驻可点：未标注时点击即判定为「问题图片」并自动跳转下一个
+        abnormalGroup.hidden = false;
         const abnormalBtns = abnormalGroup.querySelectorAll(".abnormal-btn");
         abnormalBtns.forEach(btn => {
           btn.classList.toggle("active", btn.dataset.type === item.abnormal_type);
+          const hint = hotkeyHintForType(btn.dataset.type);
+          if (hint) btn.title = `快捷键 ${hint}`;
         });
       }
 
@@ -2065,13 +2236,16 @@ HTML_PAGE = r"""<!doctype html>
       }
     }
     
-    async function applyAbnormalState(newType) {
+    async function applyAbnormalState(newType, options) {
       const category = currentCategory();
       const item = currentItem();
       if (!category || !item || app.saving) return;
+      const advance = options?.advance === true;
+      const auditStatus = typeof options?.auditStatus === "number" ? options.auditStatus : null;
       
       // 乐观更新前端界面
       item.abnormal_type = newType;
+      if (newType && auditStatus !== null) item.auditStatus = auditStatus;
       render();
 
       app.saving = true;
@@ -2079,7 +2253,13 @@ HTML_PAGE = r"""<!doctype html>
         const resp = await fetch("/api/mark-abnormal", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({algoType: category.algoType, index: app.imageIndex, abnormalType: newType})
+          body: JSON.stringify({
+            algoType: category.algoType,
+            index: app.imageIndex,
+            abnormalType: newType,
+            advance,
+            auditStatus
+          })
         });
         if (!resp.ok) throw new Error("保存失败");
         const state = await resp.json();
@@ -2092,14 +2272,53 @@ HTML_PAGE = r"""<!doctype html>
       }
     }
 
+    // 点击/快捷键共用：已绑定同一原因 → 解除绑定；否则判定「问题图片」+ 绑定原因 + 跳下一个
+    function toggleAbnormalType(type) {
+      const item = currentItem();
+      if (!item || !type) return;
+      if (item.abnormal_type === type) {
+        applyAbnormalState("");
+        return;
+      }
+      applyAbnormalState(type, {advance: true, auditStatus: 3});
+    }
+
+    // 清空当前点位状态：回到「未标注」并解绑原因
+    async function clearCurrentStatus() {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      if (!Number(item.auditStatus || 0) && !item.abnormal_type) {
+        showNotice("当前点位已是未标注");
+        return;
+      }
+      app.saving = true;
+      render();
+      try {
+        const response = await fetch("/api/mark", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            index: app.imageIndex,
+            auditStatus: 0,
+            advance: false
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "清空失败");
+        app.saving = false;
+        applyState(result);
+        showNotice("已清空当前点位状态");
+      } catch (error) {
+        app.saving = false;
+        render();
+        showNotice(error.message, true);
+      }
+    }
+
     document.querySelectorAll(".abnormal-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const item = currentItem();
-        if (!item) return;
-        const type = btn.dataset.type;
-        const newType = item.abnormal_type === type ? "" : type;
-        applyAbnormalState(newType);
-      });
+      btn.addEventListener("click", () => toggleAbnormalType(btn.dataset.type));
     });
 
     function findNextAbnormal() {
@@ -2112,7 +2331,7 @@ HTML_PAGE = r"""<!doctype html>
       for (let i = 0; i < len; i++) {
         const idx = (start + i) % len;
         const it = cat.images[idx];
-        if ((it.auditStatus === 2 || it.auditStatus === 3) && !it.abnormal_type) {
+        if (it.auditStatus === 3 && !it.abnormal_type) {
           return { cIdx: app.categoryIndex, iIdx: idx };
         }
       }
@@ -2124,7 +2343,7 @@ HTML_PAGE = r"""<!doctype html>
         const cat = app.categories[cIdx];
         for (let iIdx = 0; iIdx < cat.images.length; iIdx++) {
           const it = cat.images[iIdx];
-          if ((it.auditStatus === 2 || it.auditStatus === 3) && !it.abnormal_type) {
+          if (it.auditStatus === 3 && !it.abnormal_type) {
             return { cIdx, iIdx };
           }
         }
@@ -2147,18 +2366,17 @@ HTML_PAGE = r"""<!doctype html>
       const category = currentCategory();
       const item = currentItem();
       if (!category || !item) return;
-      
-      const base = image.src.split("?")[0];
-      const parts = base.split("/");
-      const algoType = parts[parts.length-2];
-      const imageName = parts[parts.length-1];
-      
+
+      // 始终按原始字段拼接，避免从 image.src 里反解中文名导致二次编码。
+      const nextBase = btn.dataset.mode === "raw"
+        ? `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`
+        : `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      image.dataset.baseSrc = nextBase;
+      image.src = `${nextBase}?t=${Date.now()}`;
       if (btn.dataset.mode === "raw") {
-        image.src = `/api/calib_image/${encodeURIComponent(algoType)}/${encodeURIComponent(imageName)}?t=${Date.now()}`;
         btn.textContent = "恢复原图";
         btn.dataset.mode = "calib";
       } else {
-        image.src = `/image/${encodeURIComponent(algoType)}/${encodeURIComponent(imageName)}?t=${Date.now()}`;
         btn.textContent = "绘制标定框";
         btn.dataset.mode = "raw";
       }
@@ -2250,6 +2468,44 @@ HTML_PAGE = r"""<!doctype html>
         .sort((left, right) => right.length - left.length);
       if (!keywords.length) return escapeHtml(text);
       return renderKeywordSegments(text, keywords, "hit");
+    }
+
+    // 点位名称：accuracy.json 的 pointName 优先；为空时才用设备配置清单的
+    // 「设备点位名称」，最后才回退到点位编码/图片名（与同源清单同口径）。
+    function pointDisplayName(item) {
+      if (!item) return "(未命名点位)";
+      const name = String(item.pointName || "").trim();
+      if (name) return name;
+      const deviceName = String(item.devicePointName || "").trim();
+      if (deviceName) return deviceName;
+      if (app.detailPointNameFallback) {
+        const code = String(item.pointCode || "").trim();
+        if (code) return code;
+        const file = String(item.imageName || "").trim();
+        if (file) return file.replace(/\.[^.\\/]+$/, "");
+      }
+      return "(未命名点位)";
+    }
+
+    // 设备配置清单状态：仅含 detail_*.zip 的包显示这一行。
+    function refreshDeviceConfigRow() {
+      const row = $("deviceConfigRow");
+      if (!row) return;
+      row.hidden = !app.detailPointNameFallback;
+      const label = $("deviceConfigState");
+      if (!label) return;
+      const cfg = app.deviceConfig;
+      if (!cfg) {
+        label.textContent = "未导入";
+        label.className = "device-config-state";
+        label.title = "可导入「电力设备配置*.xlsx」，按设备点位ID显示设备点位名称";
+        return;
+      }
+      const matched = Number(cfg.pointMatched || 0);
+      const total = Number(cfg.pointTotal || 0);
+      label.textContent = `${cfg.file || "设备配置"}（命中 ${matched}/${total}）`;
+      label.className = "device-config-state " + (cfg.consistent ? "ok" : "warn");
+      label.title = String(cfg.message || "");
     }
 
     function renderPointName(value) {
@@ -2398,6 +2654,13 @@ HTML_PAGE = r"""<!doctype html>
       if (!category || app.saving) return;
       app.saving = true;
       app.draftStatus = auditStatus;
+      // === patch-abnormal-scope-only-problem ===
+      // 判定为「错」(以及「对」/未标注) 时，偏移/模糊/遮掩三状态立刻自动清空
+      if (auditStatus !== 3) {
+        const item = currentItem();
+        if (item && item.abnormal_type) delete item.abnormal_type;
+      }
+      // === /patch-abnormal-scope-only-problem ===
       render();
       try {
         const response = await fetch("/api/mark", {
@@ -2477,19 +2740,22 @@ HTML_PAGE = r"""<!doctype html>
     async function exportPackage() {
       if (!allDone()) return;
       
-      const missing = findGlobalUnprocessedAbnormal();
-      if (missing) {
-        const now = Date.now();
-        const diff = now - lastExportWarnTime;
-        if (diff < 3000) {
-          return; // 3秒内冷却防误触
-        } else if (diff < 15000) {
-          // 15秒内二次点击，视为确认，直接向下执行
-        } else {
-          // 首次点击或超时15秒，弹出提示并记录时间
-          lastExportWarnTime = now;
-          showNotice("[WARN:存在异常点位]", false, { tone: "warn", seconds: 3 });
-          return;
+      // export_confirm_abnormal: no 时跳过异常点位提示与 3s 冷却，点击即导出
+      if (app.exportConfirmAbnormal) {
+        const missing = findGlobalUnprocessedAbnormal();
+        if (missing) {
+          const now = Date.now();
+          const diff = now - lastExportWarnTime;
+          if (diff < 3000) {
+            return; // 3秒内冷却防误触
+          } else if (diff < 15000) {
+            // 15秒内二次点击，视为确认，直接向下执行
+          } else {
+            // 首次点击或超时15秒，弹出提示并记录时间
+            lastExportWarnTime = now;
+            showNotice("[WARN:存在异常点位]", false, { tone: "warn", seconds: 3 });
+            return;
+          }
         }
       }
 
@@ -2796,6 +3062,24 @@ HTML_PAGE = r"""<!doctype html>
       const tagName = event.target?.tagName;
       if (tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA" || app.saving) return;
 
+      // 偏移/模糊/遮掩 快捷键：与点击按钮完全等价（绑定/解绑 + 判定问题图片 + 跳下一个）
+      const typeByHotkey = abnormalHotkeyAllowed(event) && !event.repeat ? abnormalTypeByHotkey(event.key) : "";
+      if (typeByHotkey) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleAbnormalType(typeByHotkey);
+        return;
+      }
+
+      // 空格：清空当前点位状态（回到「未标注」）
+      const clearHotkey = normalizeHotkeyKey(app.abnormalHotkeys?.clear || "");
+      if (clearHotkey && abnormalHotkeyAllowed(event) && normalizeHotkeyKey(event.key) === clearHotkey) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) clearCurrentStatus();
+        return;
+      }
+
       // 异常快捷键处理
       if (app.abnormalHotkey && event.key === app.abnormalHotkey) {
         event.preventDefault();
@@ -2903,6 +3187,43 @@ HTML_PAGE = r"""<!doctype html>
         button.textContent = "替换图片";
       }
     });
+
+    // === device-point-name-xlsx ===
+    $("deviceConfigButton").addEventListener("click", () => {
+      if (app.saving) return;
+      $("deviceConfigInput").click();
+    });
+    $("deviceConfigInput").addEventListener("change", async (event) => {
+      const input = event.target;
+      const file = input.files && input.files[0];
+      input.value = "";
+      if (!file) return;
+      const button = $("deviceConfigButton");
+      button.disabled = true;
+      button.textContent = "导入中...";
+      try {
+        const response = await fetch(`/api/device-config?filename=${encodeURIComponent(file.name)}`, {
+          method: "POST",
+          headers: {"Content-Type": "application/octet-stream"},
+          body: file
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "导入设备配置失败");
+        applyState(payload.state && typeof payload.state === "object" ? payload.state : {});
+        const cfg = payload.deviceConfig || {};
+        if (cfg.consistent === true) {
+          showNotice(`设备配置已导入：${cfg.stationText || ""}（命中 ${cfg.pointMatched}/${cfg.pointTotal}）`);
+        } else {
+          showNotice(`设备配置与压缩包疑似不是同一个：${cfg.stationText || ""} / 命中 ${cfg.pointMatched}/${cfg.pointTotal}`, true);
+        }
+      } catch (error) {
+        showNotice(error.message, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = "设备配置清单";
+      }
+    });
+    // === /device-point-name-xlsx ===
     
     $("editRecognitionButton").addEventListener("click", async () => {
       const category = currentCategory();
@@ -3451,14 +3772,8 @@ HTML_PAGE = r"""<!doctype html>
       const state = ensureViewState();
       if (state) {
         applyViewState(state);
-        // 根据配置自动显示标定框（draw_calib_by_default=true 时无需点击按钮）
-        if (app.drawCalibByDefault && !app.boxCalibrateMode) {
-          app.boxCalibrateMode = true;
-          app.calibrateMode = false;
-          $("boxCalibrateToggle").classList.add("active");
-          const img = $("mainImage");
-          if (img) img.style.cursor = "crosshair";
-        }
+        // drawCalibByDefault 的标定框由 render() 直接选用 /api/calib_image 图片，
+        // 这里不再自动进入“框标定”拖拽模式，避免鼠标变十字并误画框。
         renderBoxOverlays();
         renderPointOverlays();
       }
@@ -3746,6 +4061,31 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
       word-break: break-word;
     }
     .notice.error { color: var(--red); }
+    /* === device-point-name-xlsx === */
+    .config-block {
+      display: grid;
+      gap: 10px;
+      padding: 14px 14px 16px;
+      border: 1px solid var(--line);
+      background: #141c24;
+    }
+    .config-block[hidden], .config-result[hidden] { display: none; }
+    .config-title { font-weight: 700; }
+    .config-hint { color: var(--muted); }
+    .config-result {
+      display: grid;
+      gap: 4px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      background: #101820;
+      word-break: break-all;
+    }
+    .config-result.ok { border-color: var(--green); }
+    .config-result.warn { border-color: var(--red); }
+    .config-result.ok .verdict { color: var(--green); }
+    .config-result.warn .verdict { color: var(--red); }
+    .config-result .verdict { font-weight: 700; }
+    /* === /device-point-name-xlsx === */
     input[type="file"] { position: absolute; left: -9999px; }
   </style>
 </head>
@@ -3766,6 +4106,18 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
           <button id="startButton" class="primary" type="button" hidden>开始标注</button>
         </div>
         <div id="notice" class="notice"></div>
+        <div id="configBlock" class="config-block" hidden>
+          <div class="config-title">设备配置清单（可选）</div>
+          <div class="config-hint">该压缩包包含 detail_*.zip，可导入「电力设备配置*.xlsx」，标注页将优先显示「设备点位名称」。</div>
+          <input id="configInput" type="file" accept=".xlsx,.xlsm">
+          <div id="configSelected" class="selected">未选择文件</div>
+          <div class="actions">
+            <label class="file-button" for="configInput">选择设备配置 xlsx</label>
+            <button id="configButton" type="button" disabled>导入设备配置</button>
+            <button id="resetButton" type="button" hidden>重新选择压缩包</button>
+          </div>
+          <div id="configResult" class="config-result" hidden></div>
+        </div>
       </div>
     </section>
   </main>
@@ -3775,6 +4127,16 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
     const uploadButton = document.getElementById("uploadButton");
     const startButton = document.getElementById("startButton");
     const notice = document.getElementById("notice");
+    // === device-point-name-xlsx ===
+    const configInput = document.getElementById("configInput");
+    const configSelected = document.getElementById("configSelected");
+    const configButton = document.getElementById("configButton");
+    const configBlock = document.getElementById("configBlock");
+    const configResult = document.getElementById("configResult");
+    const resetButton = document.getElementById("resetButton");
+    let currentConfig = null;
+    let importedPackageName = "";
+    // === /device-point-name-xlsx ===
     let currentFile = null;
 
     function setNotice(message, isError = false) {
@@ -3782,11 +4144,30 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
       notice.classList.toggle("error", isError);
     }
 
+    // === device-point-name-xlsx ===
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, ch => (
+        {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]
+      ));
+    }
+
+    function resetConfigPanel() {
+      currentConfig = null;
+      configInput.value = "";
+      configSelected.textContent = "未选择文件";
+      configButton.disabled = true;
+      configResult.hidden = true;
+      resetButton.hidden = true;
+    }
+    // === /device-point-name-xlsx ===
+
     input.addEventListener("change", () => {
       currentFile = input.files && input.files[0] ? input.files[0] : null;
       selectedFile.textContent = currentFile ? `${currentFile.name} (${Math.ceil(currentFile.size / 1024)} KB)` : "未选择文件";
       uploadButton.disabled = !currentFile;
       startButton.hidden = true;
+      configBlock.hidden = true;
+      resetConfigPanel();
       setNotice("");
     });
 
@@ -3795,6 +4176,8 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
       uploadButton.disabled = true;
       uploadButton.textContent = "导入中...";
       startButton.hidden = true;
+      configBlock.hidden = true;
+      resetConfigPanel();
       setNotice("正在导入离线包");
       try {
         const response = await fetch(`/api/import?filename=${encodeURIComponent(currentFile.name)}`, {
@@ -3804,8 +4187,15 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "导入失败");
-        setNotice(`导入完成: ${result.package || currentFile.name}`);
+        importedPackageName = result.sourcePackage || result.package || currentFile.name;
+        const station = result.stationName ? `（站点：${result.stationName}）` : "";
         startButton.hidden = false;
+        configBlock.hidden = !result.detailAvailable;
+        if (result.detailAvailable) {
+          setNotice(`导入完成：${importedPackageName}${station}\n该压缩包含 detail_*.zip，可继续导入设备配置清单`);
+        } else {
+          setNotice(`导入完成：${importedPackageName}${station}\n该压缩包不含 detail_*.zip，无需导入设备配置清单`);
+        }
       } catch (error) {
         uploadButton.disabled = false;
         setNotice(error.message, true);
@@ -3813,6 +4203,63 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
         uploadButton.textContent = "导入离线包";
       }
     });
+
+    // === device-point-name-xlsx ===
+    configInput.addEventListener("change", () => {
+      currentConfig = configInput.files && configInput.files[0] ? configInput.files[0] : null;
+      configSelected.textContent = currentConfig
+        ? `${currentConfig.name} (${Math.ceil(currentConfig.size / 1024)} KB)`
+        : "未选择文件";
+      configButton.disabled = !currentConfig;
+      configResult.hidden = true;
+      resetButton.hidden = true;
+    });
+
+    configButton.addEventListener("click", async () => {
+      if (!currentConfig) return;
+      configButton.disabled = true;
+      configButton.textContent = "导入中...";
+      try {
+        const response = await fetch(`/api/device-config?filename=${encodeURIComponent(currentConfig.name)}`, {
+          method: "POST",
+          headers: {"Content-Type": "application/octet-stream"},
+          body: currentConfig
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "导入失败");
+        const cfg = payload.deviceConfig || {};
+        const consistent = cfg.consistent === true;
+        configResult.hidden = false;
+        configResult.className = "config-result " + (consistent ? "ok" : "warn");
+        configResult.innerHTML = [
+          `<div>设备配置：${escapeHtml(cfg.file || currentConfig.name)}（明细 ${Number(cfg.rows || 0)} 行）</div>`,
+          `<div>变电站名称：${escapeHtml(cfg.stationText || "（空）")}</div>`,
+          `<div>压缩包：${escapeHtml(cfg.packageName || importedPackageName)}（站点：${escapeHtml(cfg.packageStation || "未知")}）</div>`,
+          `<div>点位ID命中：${Number(cfg.pointMatched || 0)}/${Number(cfg.pointTotal || 0)}</div>`,
+          `<div class="verdict">${consistent ? "✔ 归属一致，可以开始标注" : "⚠ 归属不一致，请点击「重新选择压缩包」"}</div>`
+        ].join("");
+        resetButton.hidden = consistent;
+        setNotice(consistent ? "设备配置导入完成" : "设备配置与压缩包疑似不是同一个，请重新选择", !consistent);
+      } catch (error) {
+        configResult.hidden = true;
+        resetButton.hidden = true;
+        setNotice(error.message, true);
+      } finally {
+        configButton.disabled = !currentConfig;
+        configButton.textContent = "导入设备配置";
+      }
+    });
+
+    resetButton.addEventListener("click", async () => {
+      resetButton.disabled = true;
+      try {
+        await fetch("/api/reset", {method: "POST"});
+      } catch (error) {
+        // 忽略网络异常：下面仍然刷新页面
+      }
+      window.location.reload();
+    });
+    // === /device-point-name-xlsx ===
 
     startButton.addEventListener("click", () => {
       window.location.href = "/";
@@ -4140,6 +4587,7 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
     color_gradient / legend_sort_by_count / bar_3d / pie_3d /
     bar_figsize / pie_figsize / pie_labels_fontsize / pie_labels_colored /
     bar_width / bar_gap / bar_edge_width / bar_edge_color / bar_inner_edge /
+    bar_xtick_fontsize / bar_cjk_xtick_fontsize /
     bar_background / bar_background_color / bar_grid_color / status_colors /
     pie_edge_color / pie_edge_width；
     配置缺失或解析失败时返回内置默认值。
@@ -4162,6 +4610,9 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
         "bar_edge_width": 0.8,
         "bar_edge_color": "black",
         "bar_inner_edge": True,
+        # X 轴类别字号：英文/数字类别用 bar_xtick_fontsize，中文类别用更小的 bar_cjk_xtick_fontsize
+        "bar_xtick_fontsize": 9.0,
+        "bar_cjk_xtick_fontsize": 8.0,
         "bar_background": "panel",
         "bar_background_color": "#EAEAF2",
         "bar_grid_color": "#FFFFFF",
@@ -4232,6 +4683,12 @@ def load_checklist_chart(config_path: Path) -> dict[str, object]:
         if key in parsed:
             try:
                 result[key] = max(0.0, float(parsed[key]))
+            except (TypeError, ValueError):
+                pass
+    for key in ("bar_xtick_fontsize", "bar_cjk_xtick_fontsize"):
+        if key in parsed:
+            try:
+                result[key] = max(6.0, float(parsed[key]))
             except (TypeError, ValueError):
                 pass
     # 边界色：6 位十六进制（333333）与带引号的 "#333333" 都支持；颜色名（含 none）原样保留
@@ -4351,10 +4808,34 @@ def load_yaml_int_list(config_path: Path, key: str, defaults: list[int]) -> list
     return values or defaults
 
 
+def load_orig_images_export_mode(config_path: Path) -> int:
+    """读取辅助原图包导出范围：0=只错误（默认）/ 1=只问题图片 / 2=都导出。"""
+    raw = load_yaml_scalar(config_path, ORIG_IMAGES_EXPORT_MODE_KEY, "").strip()
+    if not raw:
+        return ORIG_IMAGES_EXPORT_MODE_DEFAULT
+    normalized = raw.lower()
+    if normalized in ("both", "all", "yes", "y", "true"):
+        return 2
+    if normalized in ("no", "n", "false", "none"):
+        return 0
+    try:
+        mode = int(normalized, 10)
+    except ValueError as exc:
+        raise ValueError(
+            f"config.yaml 的 {ORIG_IMAGES_EXPORT_MODE_KEY} 只能是 0/1/2"
+            f"（0=只导出错误图片 1=只导出问题图片 2=都导出）: {raw}"
+        ) from exc
+    if mode not in ORIG_IMAGES_EXPORT_MODE_STATUSES:
+        raise ValueError(
+            f"config.yaml 的 {ORIG_IMAGES_EXPORT_MODE_KEY} 只能是 0/1/2"
+            f"（0=只导出错误图片 1=只导出问题图片 2=都导出）: {raw}"
+        )
+    return mode
+
+
 def load_yaml_mapping(config_path: Path, key: str) -> dict[str, str]:
     if not config_path.exists():
         return {}
-
     values: dict[str, str] = {}
     in_block = False
     base_indent = 0
@@ -4568,6 +5049,215 @@ def resolve_responsible(
         if keyword in recognition:
             return owner
     return ""
+
+
+# === calib-box-color ===
+BOX_COLOR_PRESETS: dict[str, tuple[int, int, int]] = {
+    "blue": (255, 0, 0),      # BGR：纯蓝（默认）
+    "green": (0, 255, 0),
+    "red": (0, 0, 255),
+    "yellow": (0, 255, 255),
+    "purple": (255, 150, 200),  # 旧版默认（粉紫）
+}
+DEFAULT_BOX_COLOR = "blue"
+
+
+def parse_box_bgr(
+    color: Any,
+    default: tuple[int, int, int] = BOX_COLOR_PRESETS["blue"],
+) -> tuple[int, int, int]:
+    """把配置里的颜色名 / #RRGGBB 解析为 OpenCV 的 BGR 三元组（默认蓝色）。"""
+    text = str(color or "").strip().lower()
+    if text in BOX_COLOR_PRESETS:
+        return BOX_COLOR_PRESETS[text]
+    if text.startswith("#") and len(text) == 7:
+        try:
+            return (int(text[5:7], 16), int(text[3:5], 16), int(text[1:3], 16))
+        except ValueError:
+            return default
+    return default
+# === /calib-box-color ===
+
+
+# === device-point-name-xlsx ===
+# 设备配置清单（电力设备配置*.xlsx）：把「设备点位ID」映射为「设备点位名称」。
+# 仅在离线包内含 detail_*.zip 时启用；不含 detail 的包行为保持不变。
+DEVICE_CONFIG_STATION_COL = "变电站名称"
+DEVICE_CONFIG_POINT_ID_COL = "设备点位ID"
+DEVICE_CONFIG_POINT_NAME_COL = "设备点位名称"
+DEVICE_CONFIG_SUFFIXES = (".xlsx", ".xlsm")
+_STATION_NAME_SUFFIXES = (
+    "变电站", "升压站", "开关站", "风电场", "光伏电站", "光伏站", "电站", "光伏", "风电",
+)
+
+
+def _header_text(value: Any) -> str:
+    return re.sub(r"\s+", "", str(value or ""))
+
+
+def _match_header(value: Any, target: str) -> bool:
+    text = _header_text(value)
+    return bool(text) and text.startswith(target)
+
+
+def normalize_point_key(value: Any) -> str:
+    """点位 ID 归一化（去空白、小写），用于 xlsx 与离线包的匹配键。"""
+    return re.sub(r"\s+", "", str(value or "")).lower()
+
+
+def normalize_station_key(value: Any) -> str:
+    """站点名归一化：去符号/空白并削去常见后缀（风电场/光伏站/升压站…），用于粗匹配。"""
+    key = re.sub(r"[\s_\-—–·、,，.。()（）/\\]+", "", str(value or ""))
+    for suffix in sorted(_STATION_NAME_SUFFIXES, key=len, reverse=True):
+        if key.endswith(suffix) and len(key) > len(suffix):
+            key = key[: -len(suffix)]
+            break
+    return key.lower()
+
+
+def _find_device_config_header(sheet: Any) -> tuple[int | None, dict[str, int | None]]:
+    """按列名（而非列号）定位表头：样例第 1 行为“必填/非必填”说明，第 2 行才是列名。"""
+    empty: dict[str, int | None] = {"station": None, "point_id": None, "point_name": None}
+    max_row = min(int(getattr(sheet, "max_row", 0) or 0), 20)
+    max_col = min(int(getattr(sheet, "max_column", 0) or 0), 120)
+    for row in range(1, max_row + 1):
+        found: dict[str, int | None] = dict(empty)
+        for col in range(1, max_col + 1):
+            value = sheet.cell(row, col).value
+            if found["point_id"] is None and _match_header(value, DEVICE_CONFIG_POINT_ID_COL):
+                found["point_id"] = col
+            elif found["point_name"] is None and _match_header(value, DEVICE_CONFIG_POINT_NAME_COL):
+                found["point_name"] = col
+            elif found["station"] is None and _match_header(value, DEVICE_CONFIG_STATION_COL):
+                found["station"] = col
+        if found["point_id"] and found["point_name"]:
+            return row, found
+    return None, empty
+
+
+def load_device_config_xlsx(path: Path) -> dict[str, Any]:
+    """解析「电力设备配置*.xlsx」，返回：点位映射 + 变电站名称列表。
+
+    返回结构：
+        {"file", "sheet", "headerRow", "pointNames": {归一化ID: 名称},
+         "stations": [...], "stationText": "a、b", "rows": N}
+    """
+    try:
+        import openpyxl
+    except ImportError as exc:  # pragma: no cover - 依赖缺失时明确报错
+        raise ValueError("缺少 openpyxl，无法解析设备配置清单") from exc
+    if path.suffix.lower() not in DEVICE_CONFIG_SUFFIXES:
+        raise ValueError(
+            f"设备配置清单仅支持 .xlsx / .xlsm，当前为 {path.suffix or '无扩展名'}"
+        )
+    from openpyxl.utils import get_column_letter
+    try:
+        workbook = openpyxl.load_workbook(path, data_only=True)
+    except Exception as exc:
+        raise ValueError(f"无法打开设备配置清单：{exc}") from exc
+    try:
+        for sheet in workbook.worksheets:
+            header_row, columns = _find_device_config_header(sheet)
+            if header_row is None:
+                continue
+            id_col = int(columns["point_id"] or 0)
+            name_col = int(columns["point_name"] or 0)
+            station_col = columns["station"]
+            point_names: dict[str, str] = {}
+            stations: list[str] = []
+            seen: set[str] = set()
+            for row in range(header_row + 1, int(sheet.max_row or 0) + 1):
+                if station_col:
+                    station = str(sheet.cell(row, int(station_col)).value or "").strip()
+                    if station and station not in seen:
+                        seen.add(station)
+                        stations.append(station)
+                code = str(sheet.cell(row, id_col).value or "").strip()
+                name = str(sheet.cell(row, name_col).value or "").strip()
+                if not code or not name:
+                    continue
+                point_names.setdefault(normalize_point_key(code), name)
+            if not point_names:
+                continue
+            return {
+                "file": path.name,
+                "sheet": sheet.title,
+                "headerRow": header_row,
+                "columns": {
+                    "station": get_column_letter(int(station_col)) if station_col else None,
+                    "point_id": get_column_letter(id_col),
+                    "point_name": get_column_letter(name_col),
+                },
+                "pointNames": point_names,
+                "stations": stations,
+                "stationText": "、".join(stations),
+                "rows": len(point_names),
+            }
+    finally:
+        workbook.close()
+    raise ValueError("未找到「设备点位ID / 设备点位名称」表头，请确认文件是电力设备配置清单")
+
+
+def evaluate_device_config(
+    parsed: dict[str, Any],
+    package_name: str,
+    package_station: str,
+    point_codes: list[str],
+) -> dict[str, Any]:
+    """核对 xlsx 与离线包是否同源：站点名粗匹配 + 点位 ID 命中率。"""
+    mapping: dict[str, str] = parsed.get("pointNames") or {}
+    normalized_codes = {
+        normalize_point_key(code) for code in point_codes if str(code or "").strip()
+    }
+    matched = len(normalized_codes & set(mapping))
+    total = len(normalized_codes)
+    ratio = (matched / total) if total else 0.0
+
+    stations = [str(item) for item in (parsed.get("stations") or []) if str(item).strip()]
+    target = normalize_station_key(package_station)
+    station_match: bool | None = None
+    if target and stations:
+        keys = [normalize_station_key(item) for item in stations]
+        station_match = any(key and (key in target or target in key) for key in keys)
+
+    if station_match is True:
+        consistent = True
+    elif station_match is False:
+        # 站点名不同，但点位 ID 大量命中时仍可能是同一站的不同写法
+        consistent = ratio >= 0.5
+    else:
+        consistent = ratio > 0
+
+    xlsx_station = parsed.get("stationText") or "（空）"
+    ratio_text = f"{ratio * 100:.1f}%"
+    if consistent:
+        message = (
+            f"变电站名称一致：设备配置「{xlsx_station}」 ↔ 离线包「{package_name}」"
+            f"（{package_station or '站点未知'}），点位ID命中 {matched}/{total}（{ratio_text}）"
+        )
+    else:
+        reason = "变电站名称不同" if station_match is False else "点位ID无命中"
+        message = (
+            f"设备配置与离线包疑似不是同一个（{reason}）："
+            f"设备配置「{xlsx_station}」 ↔ 离线包「{package_name}」"
+            f"（{package_station or '站点未知'}），点位ID命中 {matched}/{total}（{ratio_text}）"
+        )
+    return {
+        "file": parsed.get("file"),
+        "sheet": parsed.get("sheet"),
+        "stations": stations,
+        "stationText": xlsx_station,
+        "rows": int(parsed.get("rows") or 0),
+        "packageName": package_name,
+        "packageStation": package_station,
+        "stationMatch": station_match,
+        "pointTotal": total,
+        "pointMatched": matched,
+        "pointRatio": round(ratio, 4),
+        "consistent": bool(consistent),
+        "message": message,
+    }
+# === /device-point-name-xlsx ===
 
 
 def summarize_algorithm_counts(rows: list[dict[str, Any]], label: str) -> str:
@@ -4820,15 +5510,133 @@ def normalize_algorithm_name(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or "")).strip()
 
 
+def is_meaningful_result2_algorithm(value: Any) -> bool:
+    """「算法小类」里的值是不是算法名（过滤 '-'、'10个' 这类占位/统计值）。"""
+    text = normalize_algorithm_name(value)
+    if not text or text in RESULT2_PLACEHOLDER_NAMES:
+        return False
+    # 汇总行会把算法数量写成「10个/18个」，不能当算法名参与比对
+    if re.fullmatch(r"\d+\s*个", text):
+        return False
+    return True
+
+
+def default_result2_produced_glob(config_path: Path) -> Path:
+    """门户周报产出目录：<repo>/sources/produced/weekly/*/work/result-2.xlsx。
+
+    config 位于 <repo>/model/<模型目录>/，向上三级即仓库根；
+    层级不符时该路径不存在，glob 结果为空，不影响其他候选。
+    """
+    repo_root = config_path.resolve().parent.parent.parent
+    return repo_root / "sources" / "produced" / "weekly" / "*" / "work" / "result-2.xlsx"
+
+
+def load_result2_search_paths(config_path: Path) -> list[str]:
+    """result-2.xlsx 的搜索位置（config: result2_xlsx_search_paths，支持 * 通配）。
+
+    未配置时按现有周报目录约定推导：
+      1) 配置路径同目录/0Work（..\\0Work\\result-2.xlsx）
+      2) date_review/portal_data/<user>/result-2.xlsx（门户上传副本）
+      3) sources/produced/weekly/<user>/work/result-2.xlsx（门户周报产出）
+    """
+    configured = load_result2_xlsx_path(config_path)
+    defaults: list[str] = []
+    if configured is not None:
+        date_review = configured.parent.parent
+        defaults.append(str(date_review / "0Work" / "result-2.xlsx"))
+        defaults.append(str(date_review / "portal_data" / "*" / "result-2.xlsx"))
+    defaults.append(str(default_result2_produced_glob(config_path)))
+
+    if not config_path.is_file():
+        return defaults
+    try:
+        import yaml
+    except ImportError as exc:
+        raise RuntimeError("读取 result-2.xlsx 搜索路径需要 PyYAML") from exc
+
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8-sig")) or {}
+    if not isinstance(data, dict):
+        raise ValueError("config.yaml 根节点必须是对象")
+    configured_paths = next(
+        (
+            value
+            for key, value in data.items()
+            if _normalized_config_key(key) == _normalized_config_key(RESULT2_SEARCH_PATHS_KEY)
+        ),
+        None,
+    )
+    if configured_paths is None:
+        return defaults
+    if isinstance(configured_paths, str):
+        configured_paths = [configured_paths]
+    if not isinstance(configured_paths, list):
+        raise ValueError(f"config.yaml 的 {RESULT2_SEARCH_PATHS_KEY} 必须是数组")
+
+    paths: list[str] = []
+    for raw in configured_paths:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        path = Path(text).expanduser()
+        paths.append(str(path if path.is_absolute() else config_path.parent / path))
+    return paths
+
+
+def result2_xlsx_candidates(config_path: Path) -> list[Path]:
+    """按优先级列出 result-2.xlsx 候选文件：配置路径在前，其余按修改时间新→旧。"""
+    configured = load_result2_xlsx_path(config_path)
+    ordered: list[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path) -> None:
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        if key in seen:
+            return
+        seen.add(key)
+        ordered.append(path)
+
+    if configured is not None and configured.is_file():
+        add(configured)
+
+    discovered: list[Path] = []
+    try:
+        patterns = list(load_result2_search_paths(config_path))
+    except Exception as exc:  # 配置写错不影响导出，退回只用配置路径
+        logging.warning("读取 %s 失败，仅使用配置的 result-2.xlsx: %s", RESULT2_SEARCH_PATHS_KEY, exc)
+        patterns = []
+    # 门户周报产出目录始终纳入候选：配置里的相对层级写错时也能兜住
+    patterns.append(str(default_result2_produced_glob(config_path)))
+    for pattern in patterns:
+        for match in glob.glob(pattern):
+            path = Path(match)
+            if path.is_file() and path.name.lower().startswith("result-2"):
+                discovered.append(path)
+    # 所有搜索位置统一按修改时间新→旧，保证用的是最近一周的数据（而非某个目录先命中）
+    discovered.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in discovered:
+        add(path)
+    return ordered
+
+
 def result2_algorithm_names(
     result2_path: Path | None,
     station_name: str,
+    quiet: bool = False,
 ) -> list[str] | None:
+    """读取 result-2.xlsx 中该站点的算法小类；无可用明细时返回 None。
+
+    quiet=True 用于探测候选文件（逐个试读），不打印「站点未找到」等提示。
+    """
     if result2_path is None:
-        logging.info("未配置 result-2.xlsx 路径，跳过算法类别比对")
+        if not quiet:
+            logging.info("未配置 result-2.xlsx 路径，跳过算法类别比对")
         return None
     if not result2_path.is_file():
-        logging.warning("result-2.xlsx 不存在，跳过算法类别比对: %s", result2_path)
+        if not quiet:
+            logging.info("result-2.xlsx 不存在，跳过算法类别比对: %s", result2_path)
         return None
     try:
         from openpyxl import load_workbook
@@ -4837,7 +5645,8 @@ def result2_algorithm_names(
 
     station_key = normalize_algorithm_name(station_name)
     if not station_key:
-        logging.warning("站点名称为空，跳过 result-2.xlsx 算法类别比对")
+        if not quiet:
+            logging.warning("站点名称为空，跳过 result-2.xlsx 算法类别比对")
         return None
     names: list[str] = []
     seen_names: set[str] = set()
@@ -4865,13 +5674,19 @@ def result2_algorithm_names(
                 if len(row) <= algorithm_column_index:
                     continue
                 algorithm = normalize_algorithm_name(row[algorithm_column_index])
-                if algorithm and algorithm not in seen_names:
+                if is_meaningful_result2_algorithm(algorithm) and algorithm not in seen_names:
                     names.append(algorithm)
                     seen_names.add(algorithm)
     finally:
         workbook.close()
     if not matched_rows:
-        logging.warning("result-2.xlsx 未找到对应站点: %s", station_name)
+        if not quiet:
+            logging.warning("result-2.xlsx 未找到对应站点: %s", station_name)
+        return None
+    if not names:
+        # 有该站点行但「算法小类」全是 '-' 之类：这条数据没有基线，不能据此判定新增/未补充
+        if not quiet:
+            logging.info("result-2.xlsx 中站点 %s 无算法明细，跳过算法差异比对: %s", station_name, result2_path)
         return None
     logging.info(
         "读取 result-2.xlsx 算法类别: station=%s count=%s path=%s",
@@ -4880,6 +5695,23 @@ def result2_algorithm_names(
         result2_path,
     )
     return names
+
+
+def resolve_result2_xlsx(
+    config_path: Path,
+    station_name: str,
+) -> tuple[Path, list[str]] | None:
+    """挑出真正可用的 result-2.xlsx：该站点必须有算法明细。
+
+    逐候选试读（配置路径 → 周报历史/门户上传 → 门户产出），
+    命中即返回 (文件, 算法名列表)；都不行返回 None。
+    """
+    for path in result2_xlsx_candidates(config_path):
+        names = result2_algorithm_names(path, station_name, quiet=True)
+        if names:
+            logging.info("算法差异：使用 result-2.xlsx: %s（%s 个算法）", path, len(names))
+            return path, names
+    return None
 
 
 def checklist_table_point_names(workbook_path: Path | None) -> list[str]:
@@ -5541,6 +6373,7 @@ def export_reviewed_package(
     source_image_root: Path | None = None,
     metadata: dict[str, str] | None = None,
     detail_records: dict[str, dict[str, Any]] | None = None,
+    box_color: str | None = None,
 ) -> Path:
     timestamp = datetime.now().replace(microsecond=0)
     stamp = timestamp.strftime("%Y%m%d%H%M%S")
@@ -5552,13 +6385,23 @@ def export_reviewed_package(
     with zipfile.ZipFile(input_package) as outer:
         outer_names = [info.filename for info in outer.infolist() if not info.is_dir()]
         # === patch-detail-iou ===
-        # 允许输入含 detail_*.zip；导出时仍只写 accuracy_*.zip 和 image_result_*.zip。
+        # 允许输入含 detail_*.zip；导出必写 accuracy_*.zip 和 image_result_*.zip，
+        # detail_*.zip 若存在则原样保留（见 patch-export-keep-detail）。
         accuracy_names = [name for name in outer_names if name.lower().startswith("accuracy_")]
         image_names = [name for name in outer_names if name.lower().startswith("image_result_")]
         if len(accuracy_names) != 1 or len(image_names) != 1:
             raise ValueError(
                 "输入外层 ZIP 必须包含一个 accuracy_*.zip 和一个 image_result_*.zip"
             )
+        # === patch-export-keep-detail ===
+        # 含 detail_*.zip 的包原样带出去：否则导出后的“已审核包”再生成清单/二次导入时
+        # 拿不到 result_text，识别结果会回落成 accuracy.json 的占位值（如 ok），与标注页对不上。
+        detail_names = [
+            name
+            for name in outer_names
+            if name.lower().startswith("detail_") and name.lower().endswith(".zip")
+        ]
+        # === /patch-export-keep-detail ===
         # === /patch-detail-iou ===
         outer_extract = output_dir / "_outer"
         safe_extract(input_package, outer_extract)
@@ -5631,7 +6474,8 @@ def export_reviewed_package(
                                 pil_img = Image.open(target_img).convert('RGB')
                                 cv_img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
                                 polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
-                                cv2.polylines(cv_img, [polygon], isClosed=True, color=(255, 150, 200), thickness=2)
+                                cv2.polylines(cv_img, [polygon], isClosed=True,
+                                              color=parse_box_bgr(box_color), thickness=2)
                                 is_success, im_buf_arr = cv2.imencode(target_img.suffix, cv_img)
                                 if is_success:
                                     im_buf_arr.tofile(str(target_img))
@@ -5650,9 +6494,22 @@ def export_reviewed_package(
     with zipfile.ZipFile(output_package, "w", compression=zipfile.ZIP_DEFLATED) as outer:
         outer.write(rebuilt_accuracy, rebuilt_accuracy.name)
         outer.write(rebuilt_image, rebuilt_image.name)
+        # === patch-export-keep-detail ===
+        kept_detail_names: list[str] = []
+        for name in detail_names:
+            source = outer_extract / name
+            if not source.is_file():
+                logging.warning("导出保留 detail 包失败（源文件缺失）: %s", name)
+                continue
+            outer.write(source, name)
+            kept_detail_names.append(name)
+        # === /patch-export-keep-detail ===
     with zipfile.ZipFile(output_package) as archive:
         names = sorted(info.filename for info in archive.infolist() if not info.is_dir())
-    if sorted([rebuilt_accuracy.name, rebuilt_image.name]) != names:
+    expected_names = sorted(
+        [rebuilt_accuracy.name, rebuilt_image.name] + kept_detail_names
+    )
+    if expected_names != names:
         raise ValueError(f"新外层 ZIP 条目不符合预期: {names}")
 
     shutil.rmtree(outer_extract, ignore_errors=True)
@@ -5756,6 +6613,17 @@ class ReviewSessionOptions:
     checklist_style: str = "classic"
     mode2_box_color: str = "blue"
     mode2_box_thickness: int = 3
+    calib_box_color: str = "blue"
+    calib_box_thickness: int = 2
+    # 导出前是否提示“存在异常点位”（yes=需二次点击确认，no=点击即导出）
+    export_confirm_abnormal: bool = True
+    # 辅助原图包 orig_images-*.zip 的导出范围：0=只错误 1=只问题图片 2=都导出
+    orig_images_export_mode: int = 0
+    # 偏移/模糊/遮掩 快捷键与“清空状态”快捷键（authority.yaml）
+    abnormal_hotkey_offset: str = "z"
+    abnormal_hotkey_blur: str = "x"
+    abnormal_hotkey_occlusion: str = "c"
+    clear_status_hotkey: str = " "
 
     def session_kwargs(self) -> dict[str, Any]:
         return {
@@ -5801,6 +6669,14 @@ class ReviewSessionOptions:
             "checklist_style": self.checklist_style,
             "mode2_box_color": self.mode2_box_color,
             "mode2_box_thickness": self.mode2_box_thickness,
+            "calib_box_color": self.calib_box_color,
+            "calib_box_thickness": self.calib_box_thickness,
+            "export_confirm_abnormal": self.export_confirm_abnormal,
+            "orig_images_export_mode": self.orig_images_export_mode,
+            "abnormal_hotkey_offset": self.abnormal_hotkey_offset,
+            "abnormal_hotkey_blur": self.abnormal_hotkey_blur,
+            "abnormal_hotkey_occlusion": self.abnormal_hotkey_occlusion,
+            "clear_status_hotkey": self.clear_status_hotkey,
         }
 
 
@@ -5859,6 +6735,14 @@ class ReviewSession:
         checklist_style: str = "classic",
         mode2_box_color: str = "blue",
         mode2_box_thickness: int = 3,
+        calib_box_color: str = "blue",
+        calib_box_thickness: int = 2,
+        export_confirm_abnormal: bool = True,
+        orig_images_export_mode: int = 0,
+        abnormal_hotkey_offset: str = "z",
+        abnormal_hotkey_blur: str = "x",
+        abnormal_hotkey_occlusion: str = "c",
+        clear_status_hotkey: str = " ",
     ) -> None:
         self.input_package = input_package
         self.source_package = Path(source_package) if source_package is not None else None
@@ -5876,6 +6760,16 @@ class ReviewSession:
         self.checklist_style = checklist_style
         self.mode2_box_color = mode2_box_color
         self.mode2_box_thickness = mode2_box_thickness
+        self.calib_box_color = calib_box_color
+        self.calib_box_thickness = calib_box_thickness
+        self.export_confirm_abnormal = bool(export_confirm_abnormal)
+        self.orig_images_export_mode = int(orig_images_export_mode)
+        if self.orig_images_export_mode not in ORIG_IMAGES_EXPORT_MODE_STATUSES:
+            self.orig_images_export_mode = ORIG_IMAGES_EXPORT_MODE_DEFAULT
+        self.abnormal_hotkey_offset = str(abnormal_hotkey_offset or "z")
+        self.abnormal_hotkey_blur = str(abnormal_hotkey_blur or "x")
+        self.abnormal_hotkey_occlusion = str(abnormal_hotkey_occlusion or "c")
+        self.clear_status_hotkey = str(clear_status_hotkey)
         self.output_root = output_root
         self.config_path = config_path
         self.save_problem_images = save_problem_images
@@ -5953,6 +6847,11 @@ class ReviewSession:
                 logging.warning("m 模式 detail_*.zip 内缺少 detail.json，忽略重合度显示")
         # === /patch-detail-iou ===
         self.metadata = self._load_metadata()
+        # === device-point-name-xlsx ===
+        # 设备配置清单映射：仅在含 detail_*.zip 的包上生效（无 detail 的包行为不变）。
+        self.device_point_map: dict[str, str] = {}
+        self.device_config_info: dict[str, Any] = {}
+        # === /device-point-name-xlsx ===
         data = self.accuracy.get("data", {})
         fallback_audit_time = _format_archive_time(data.get("taskRunTime")) or "-"
         self.archive_audit_time = load_archive_audit_time(
@@ -5978,11 +6877,16 @@ class ReviewSession:
         restored_state = self._restore_state()
         self._apply_review_sorting(preserve_position=restored_state)
         self._apply_direct_execution()
+        # === patch-abnormal-scope-only-problem ===
+        self._normalize_abnormal_scope()
+        # === /patch-abnormal-scope-only-problem ===
         self._apply_auto_abnormal()
         if self.annotation_db:
             skip_statuses = (2, 3) if self.recheck_wrong_and_problem else ()
             applied = self.annotation_db.apply_to_accuracy(
-                self.accuracy, skip_statuses=skip_statuses
+                self.accuracy,
+                skip_statuses=skip_statuses,
+                recognition_variants=self._history_recognition_variants,
             )
             if applied:
                 self._clamp_position()
@@ -5999,6 +6903,7 @@ class ReviewSession:
             else:
                 logging.info("推理聚焦：非 H 模式，跳过")
         validate_reviewed_package(self.accuracy, self.image_tree)
+        self._log_detail_recognition_coverage()
 
 
     # === patch-inference-focus ===
@@ -6017,6 +6922,35 @@ class ReviewSession:
                 value = find_metadata_value(image_json, field)
             result[field] = str(value or "").strip()
         return result
+    # === device-point-name-xlsx ===
+    def all_point_codes(self) -> list[str]:
+        """该包内所有点位的 pointCode（用于与设备配置清单核对归属）。"""
+        codes: list[str] = []
+        statistics = self.accuracy.get("data", {}).get("statistic")
+        if not isinstance(statistics, list):
+            return codes
+        for stat in statistics:
+            if not isinstance(stat, dict):
+                continue
+            for item in stat.get("imagesData") or []:
+                if not isinstance(item, dict):
+                    continue
+                code = str(item.get("pointCode") or "").strip()
+                if code:
+                    codes.append(code)
+        return codes
+    def apply_device_config(self, parsed: dict[str, Any], report: dict[str, Any] | None = None) -> dict[str, Any]:
+        """登记设备配置清单映射。仅含 detail_*.zip 的包允许登记。"""
+        with self.lock:
+            if self.detail_zip is None:
+                raise ValueError("当前离线包不含 detail_*.zip，无需导入设备配置清单")
+            self.device_point_map = dict(parsed.get("pointNames") or {})
+            self.device_config_info = dict(report or {})
+            return {
+                "deviceConfig": dict(self.device_config_info),
+                "mapped": len(self.device_point_map),
+            }
+    # === /device-point-name-xlsx ===
     def update_metadata(self, field: str, value: str) -> dict[str, Any]:
         if field not in ("projectSN", "stationSN", "stationName"):
             raise ValueError(f"不支持的元数据字段: {field!r}")
@@ -6281,6 +7215,138 @@ class ReviewSession:
                 )
     # === /patch: detail-recognition-display ===
 
+    # === patch-cluster-mask-target-prefix ===
+    def _review_cluster_key(self, algo_type: str, item: dict[str, Any]) -> str:
+        """聚合键：detail 包用「屏蔽第N个目标:/{N.}序号」后的识别文本，显示文本不受影响。
+
+        例：「第1个目标:红灯亮」「第2个目标:红灯亮」「{3.红灯亮}」聚合键同为「红灯亮」，
+        会排在一起；但页面仍显示原始的「第x个目标:xxx」/「{x.xxx}」。
+        """
+        from rebuild_sources import mask_target_prefix
+
+        raw = str(item.get("recognition") or "")
+        if not self.detail_records:
+            return raw
+        display = self._get_mode2_recognition(
+            algo_type, str(item.get("imageName") or ""), raw
+        )
+        return mask_target_prefix(display) or raw
+    # === /patch-cluster-mask-target-prefix ===
+
+    # === patch-history-recognition-match ===
+    def _history_recognition_variants(
+        self,
+        algo_type: str,
+        item: dict[str, Any],
+    ) -> list[str]:
+        """历史库匹配用的额外识别文本候选（仅含 detail_*.zip 的包生效）。
+
+        accuracy.json 里 detail 包的 recognition 常是占位符（如 ok），
+        历史库可能存的是 detail 文本（「灯灭」「第1个目标:红灯亮」），
+        这里把页面显示文本一并作为候选，交给 annotation_db 做归一化比较。
+        """
+        if not self.detail_records:
+            return []
+        raw = str(item.get("recognition") or "")
+        image_name = str(item.get("imageName") or "")
+        if not image_name:
+            return []
+        display = self._get_mode2_recognition(algo_type, image_name, raw)
+        return [display] if display else []
+    # === /patch-history-recognition-match ===
+
+    # === device-point-name-xlsx ===
+    def _decorate_device_point_names(self, categories: list[dict[str, Any]]) -> None:
+        """按「设备点位ID」注入 devicePointName；未导入清单或无匹配时不注入。
+
+        accuracy.json 自带 pointName 时以它为准，不再用设备配置清单覆盖。
+        """
+        mapping = self.device_point_map
+        for category in categories:
+            for item in category.get("images") or []:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("pointName") or "").strip():
+                    item.pop("devicePointName", None)
+                    continue
+                code = str(item.get("pointCode") or "").strip()
+                name = mapping.get(normalize_point_key(code)) if (code and mapping) else ""
+                if name:
+                    item["devicePointName"] = name
+                else:
+                    item.pop("devicePointName", None)
+    # === /device-point-name-xlsx ===
+
+    # === patch-checklist-device-point-name ===
+    def _checklist_point_name(self, item: dict[str, Any]) -> str:
+        """清单「点位名称」列。
+
+        accuracy.json 的 pointName 非空时以它为准；为空则用导入时设备配置清单
+        匹配到的「设备点位名称」（仅含 detail_*.zip 的包），最后才回退到
+        pointCode → imageName。与标注页 pointDisplayName 同口径。
+        """
+        native = str(item.get("pointName") or "").strip()
+        if native:
+            return native
+        if self.detail_zip is not None and self.device_point_map:
+            code = str(item.get("pointCode") or "").strip()
+            if code:
+                name = str(self.device_point_map.get(normalize_point_key(code)) or "").strip()
+                if name:
+                    return name
+        return str(item.get("pointCode") or item.get("imageName") or "") or native
+
+    def point_name_probe(self) -> dict[str, int]:
+        """统计点位名称可用性。
+
+        total   —— 点位总数
+        empty   —— accuracy.json pointName 为空的点位数
+        missing —— 其中设备配置清单也补不上的点位数
+        """
+        total = 0
+        empty = 0
+        missing = 0
+        for stat in self.accuracy.get("data", {}).get("statistic", []) or []:
+            if not isinstance(stat, dict):
+                continue
+            for item in stat.get("imagesData") or []:
+                if not isinstance(item, dict):
+                    continue
+                total += 1
+                if str(item.get("pointName") or "").strip():
+                    continue
+                empty += 1
+                code = str(item.get("pointCode") or "").strip()
+                name = (
+                    self.device_point_map.get(normalize_point_key(code))
+                    if (code and self.device_point_map)
+                    else ""
+                )
+                if not str(name or "").strip():
+                    missing += 1
+        return {"total": total, "empty": empty, "missing": missing}
+
+    def ensure_point_names(self) -> None:
+        """含 detail_*.zip 的包必须有可用点位名称，否则不进入标注流程。"""
+        if self.detail_zip is None:
+            return
+        probe = self.point_name_probe()
+        if probe["missing"]:
+            message = (
+                f"该离线包有 {probe['missing']}/{probe['total']} 个点位在 accuracy.json 里"
+                "pointName 为空，且没有可匹配的「电力设备配置*.xlsx」补全点位名称，"
+                "已停止进入标注流程。请随压缩包一起上传设备配置清单，"
+                "或在源数据中补齐 pointName 后重试。"
+            )
+            logging.error("点位名称缺失，已终止: %s", message)
+            raise ValueError(message)
+        if probe["empty"]:
+            logging.info(
+                "点位名称：accuracy.json 有 %s 个 pointName 为空，已由设备配置清单补全",
+                probe["empty"],
+            )
+    # === /patch-checklist-device-point-name ===
+
     def _lookup_detail_record(
         self, algo_type: str, image_name: str
     ) -> dict[str, Any] | None:
@@ -6404,12 +7470,38 @@ class ReviewSession:
             for item in stat.get("imagesData", []):
                 if not isinstance(item, dict):
                     continue
-                if status_value(item.get("auditStatus")) in (2, 3) and not item.get("abnormal_type"):
-                    record = self._lookup_detail_record(algo_type, str(item.get("imageName") or ""))
-                    if record:
-                        iou, _, _ = _detail_iou_for_record(record, algo_type)
-                        if iou < self.auto_offset_threshold:
-                            item["abnormal_type"] = "偏移"
+                # === patch-abnormal-scope-only-problem ===
+                # 三状态只属于「问题图片」(3)：不再给「错」(2) 自动补「偏移」
+                if status_value(item.get("auditStatus")) != 3 or item.get("abnormal_type"):
+                    continue
+                # === /patch-abnormal-scope-only-problem ===
+                record = self._lookup_detail_record(algo_type, str(item.get("imageName") or ""))
+                if record:
+                    iou, _, _ = _detail_iou_for_record(record, algo_type)
+                    if iou < self.auto_offset_threshold:
+                        item["abnormal_type"] = "偏移"
+
+    # === patch-abnormal-scope-only-problem ===
+    def _normalize_abnormal_scope(self) -> None:
+        """清理历史状态里「错/对/未标注 + 偏移/模糊/遮掩」的脏组合。
+
+        三状态（偏移/模糊/遮掩）只属于「问题图片」(auditStatus=3)；
+        判定为错误的点位默认不属于三状态，重开会话时也一并清空。
+        """
+        cleared = 0
+        for stat in self.accuracy.get("data", {}).get("statistic", []):
+            if not isinstance(stat, dict):
+                continue
+            for item in stat.get("imagesData", []):
+                if not isinstance(item, dict):
+                    continue
+                if status_value(item.get("auditStatus")) == 3:
+                    continue
+                if item.pop("abnormal_type", None):
+                    cleared += 1
+        if cleared:
+            logging.info("清理 %d 个「错误/未标注 + 三状态」的历史标注组合", cleared)
+    # === /patch-abnormal-scope-only-problem ===
 
     def _apply_direct_execution(self) -> None:
         """在应用历史标注之前，强制将命中后门规则的 recognition 设为已确认状态。"""
@@ -6443,8 +7535,17 @@ class ReviewSession:
             except (AttributeError, IndexError, KeyError, TypeError):
                 anchor = None
 
-        from rebuild_sources import load_bool_config, load_keywords, sort_accuracy_by_config
+        from rebuild_sources import (
+            load_bool_config,
+            load_keywords,
+            sort_accuracy_by_config,
+        )
 
+        cluster_by_recognition = load_bool_config(
+            self.config_path,
+            "cluster_by_recognition",
+            False,
+        )
         sort_accuracy_by_config(
             self.accuracy,
             keywords=load_keywords(self.config_path),
@@ -6453,11 +7554,15 @@ class ReviewSession:
                 "empty_recognition_last",
                 True,
             ),
-            cluster_by_recognition=load_bool_config(
-                self.config_path,
-                "cluster_by_recognition",
-                False,
+            cluster_by_recognition=cluster_by_recognition,
+            # === patch-cluster-mask-target-prefix ===
+            # 含 detail_*.zip 的包：聚合键屏蔽「第N个目标:」和「{N.}」前缀，显示文本不变。
+            cluster_key_resolver=(
+                self._review_cluster_key
+                if (cluster_by_recognition and self.detail_zip is not None and self.detail_records)
+                else None
             ),
+            # === /patch-cluster-mask-target-prefix ===
         )
 
         if anchor:
@@ -6613,7 +7718,11 @@ class ReviewSession:
                         
                     if img is not None:
                         polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
-                        cv2.polylines(img, [polygon], isClosed=True, color=(255, 150, 200), thickness=2)
+                        cv2.polylines(
+                            img, [polygon], isClosed=True,
+                            color=parse_box_bgr(getattr(self, "calib_box_color", DEFAULT_BOX_COLOR)),
+                            thickness=int(getattr(self, "calib_box_thickness", 2) or 2),
+                        )
                         # 通过 imencode + tofile 解决 cv2.imwrite 不支持中文路径的问题
                         is_success, im_buf_arr = cv2.imencode(target_path.suffix, img)
                         if is_success:
@@ -6646,6 +7755,52 @@ class ReviewSession:
         }
         self.backup_records[key] = record
         return record
+
+    # === patch-detail-recognition-coverage ===
+    def _log_detail_recognition_coverage(self) -> None:
+        """启动时打印 detail 识别结果覆盖率，便于排查「清单/前端与 detail 对不上」。
+
+        识别结果的正规来源是 detail.json 中 `类别|图片名` 块的 result_text；
+        该块缺失（键名口径不同、detail 包没随包上传）时会回落到 accuracy.json 的
+        recognition（detail 包通常只是占位值 ok），这里把回落点位显式列出来。
+        """
+        if not self.detail_records:
+            return
+        total = 0
+        matched = 0
+        fallback: list[str] = []
+        statistics = self.accuracy.get("data", {}).get("statistic")
+        if not isinstance(statistics, list):
+            return
+        for stat in statistics:
+            if not isinstance(stat, dict):
+                continue
+            algo_type = str(stat.get("algoType") or "").strip()
+            for item in stat.get("imagesData") or []:
+                if not isinstance(item, dict):
+                    continue
+                total += 1
+                image_name = str(item.get("imageName") or "").strip()
+                record = self._lookup_detail_record(algo_type, image_name)
+                text = ""
+                if isinstance(record, dict):
+                    text = str(record.get("result_text") or "").strip()
+                if text:
+                    matched += 1
+                else:
+                    fallback.append(f"{algo_type}|{image_name}")
+        logging.info(
+            "detail 识别结果覆盖: %d/%d 条使用 result_text，%d 条回落 accuracy.recognition",
+            matched,
+            total,
+            len(fallback),
+        )
+        if fallback:
+            logging.warning(
+                "下列点位在 detail.json 中没有 result_text，将回落 accuracy.recognition（前 5 条）: %s",
+                fallback[:5],
+            )
+    # === /patch-detail-recognition-coverage ===
 
     def _get_mode2_recognition(self, algo_type: str, image_name: str, default_recognition: str) -> str:
         record = self._lookup_detail_record(algo_type, image_name)
@@ -6860,27 +8015,8 @@ class ReviewSession:
                         pts = _detail_raw_points(rec, algo_type) if rec else None
                         if pts:
                             polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
-                            
-                            # 解析颜色
-                            color_str = getattr(self, "mode2_box_color", "blue").lower().strip()
-                            if color_str == "blue":
-                                box_bgr = (255, 0, 0)
-                            elif color_str == "green":
-                                box_bgr = (0, 255, 0)
-                            elif color_str == "red":
-                                box_bgr = (0, 0, 255)
-                            elif color_str.startswith("#") and len(color_str) == 7:
-                                try:
-                                    r = int(color_str[1:3], 16)
-                                    g = int(color_str[3:5], 16)
-                                    b = int(color_str[5:7], 16)
-                                    box_bgr = (b, g, r)
-                                except ValueError:
-                                    box_bgr = (255, 0, 0)
-                            else:
-                                box_bgr = (255, 0, 0)
-                                
-                            thickness = getattr(self, "mode2_box_thickness", 3)
+                            box_bgr = parse_box_bgr(getattr(self, "mode2_box_color", DEFAULT_BOX_COLOR))
+                            thickness = int(getattr(self, "mode2_box_thickness", 3) or 3)
                             cv2.polylines(cv_img, [polygon], isClosed=True, color=box_bgr, thickness=thickness)
                         cv2.imwrite(str(orig_path), cv_img)
                     except Exception:
@@ -6918,7 +8054,8 @@ class ReviewSession:
         sheet2.sheet_view.showGridLines = False
         
         sheet2.merge_cells("A1:H1")
-        sheet2["A1"] = "各算法准确率"
+        # 标题带站点名：墨香光伏-算法准确率统计
+        sheet2["A1"] = f"{station_name}-算法准确率统计"
         sheet2["A1"].font = Font(bold=True, size=16)
         sheet2["A1"].alignment = centered
         sheet2.row_dimensions[1].height = 40
@@ -6973,7 +8110,8 @@ class ReviewSession:
             acc_str = f"{st['correct'] / denom * 100:.1f}%" if denom > 0 else "—"
             
             sheet2.cell(r2, 1, seq).alignment = centered
-            sheet2.cell(r2, 2, at).alignment = wrapped
+            # 算法类型：中文优先，无映射回退 algoType（与清单.xlsx 算法类别同源）
+            sheet2.cell(r2, 2, self._algo_display_label(at)).alignment = wrapped
             sheet2.cell(r2, 3, st["total"]).alignment = centered
             sheet2.cell(r2, 4, st["correct"]).alignment = centered
             sheet2.cell(r2, 5, st["inacc"]).alignment = centered
@@ -7226,7 +8364,7 @@ class ReviewSession:
                     continue
                 record: dict[str, Any] = {
                     "algoType": self.algo_type_labels.get(algo_type, algo_type),
-                    "pointName": str(item.get("pointName") or item.get("pointCode") or item.get("imageName") or ""),
+                    "pointName": self._checklist_point_name(item),
                     "recognition": display_recognition.strip() or "无分析结果",
                     "auditStatus": audit_status,
                     "item": item,
@@ -7238,7 +8376,7 @@ class ReviewSession:
                         continue
                     record = {
                         "algoType": self.algo_type_labels.get(algo_type, algo_type),
-                        "pointName": record["pointName"],
+                        "pointName": self._checklist_point_name(item) or record["pointName"],
                         "recognition": display_recognition.strip() or "无分析结果",
                         "auditStatus": audit_status,
                         "imagePath": self.backup_dir / record["filename"],
@@ -7438,6 +8576,19 @@ class ReviewSession:
         )
         return workbook_path
 
+    def _algo_display_label(self, algo_type: str) -> str:
+        """算法类别的展示名：中文优先（config.yaml mapping_rules），无映射回退 algoType。
+
+        与清单.xlsx「算法类别」列同源（同用 algo_type_labels），保证清单/图表口径一致。
+        """
+        # === patch-algo-cn-label ===
+        algo_type = str(algo_type or "").strip()
+        if not algo_type:
+            return ""
+        label = str(self.algo_type_labels.get(algo_type, "") or "").strip()
+        return label or algo_type
+        # === /patch-algo-cn-label ===
+
     def _write_algorithm_stats_sheet(self, workbook) -> None:
         """classic 清单追加“算法统计”子表。
 
@@ -7498,10 +8649,20 @@ class ReviewSession:
         centered = Alignment(horizontal="center", vertical="center", wrap_text=True)
         wrapped = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
+        # === patch-algo-cn-label ===
+        # 算法类别统一走「中文名优先、无映射回退 algoType」，与清单.xlsx 的算法类别同源
+        station_label = str(
+            self.accuracy.get("stationName")
+            or self.accuracy.get("data", {}).get("stationName")
+            or ""
+        ).strip() or "变电站"
+
+        # === /patch-algo-cn-label ===
         sheet = workbook.create_sheet("算法统计", 1)
         sheet.sheet_view.showGridLines = False
         sheet.merge_cells("A1:J1")
-        sheet["A1"] = "各算法准确率"
+        # 标题带站点名：墨香光伏-算法准确率统计
+        sheet["A1"] = f"{station_label}-算法准确率统计"
         sheet["A1"].font = Font(bold=True, size=16)
         sheet["A1"].alignment = centered
         sheet.row_dimensions[1].height = 40
@@ -7526,7 +8687,7 @@ class ReviewSession:
             denom = st["correct"] + st["inacc"]
             acc_str = f"{st['correct'] / denom * 100:.1f}%" if denom > 0 else "—"
             sheet.cell(r2, 1, seq).alignment = centered
-            sheet.cell(r2, 2, at).alignment = wrapped
+            sheet.cell(r2, 2, self._algo_display_label(at)).alignment = wrapped
             sheet.cell(r2, 3, st["total"]).alignment = centered
             sheet.cell(r2, 4, st["correct"]).alignment = centered
             sheet.cell(r2, 5, st["inacc"]).alignment = centered
@@ -7723,6 +8884,21 @@ class ReviewSession:
         else:
             chart_algos = sorted(algo_stats.keys(), key=lambda a: (algo_stats[a]["total"], a))
 
+        # === patch-algo-cn-label ===
+        # X 轴类别：有中文映射用中文，无映射回退 algoType（与清单.xlsx 算法类别同源）
+        chart_labels = [self._algo_display_label(a) for a in chart_algos]
+        latin_tick_fontsize = float(chart_cfg.get("bar_xtick_fontsize", 9) or 9)
+        cjk_tick_fontsize = float(chart_cfg.get("bar_cjk_xtick_fontsize", 8) or 8)
+        _cjk_re = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+        def _apply_xtick_sizes(axis) -> None:
+            """中文类别字号略小一些，视觉宽度与英文类别相当，避免相邻标签压字。"""
+            for tick, label in zip(axis.get_xticklabels(), chart_labels):
+                tick.set_fontsize(
+                    cjk_tick_fontsize if _cjk_re.search(str(label)) else latin_tick_fontsize
+                )
+        # === /patch-algo-cn-label ===
+
         def _legend_handles():
             from matplotlib.patches import Patch
             # 图例自上而下的顺序与堆叠次序一致：堆顶状态在最上，正常状态在最下
@@ -7773,7 +8949,8 @@ class ReviewSession:
                         )
                         bottoms += values
                     ax.set_xticks(xpos)
-                    ax.set_xticklabels(chart_algos, rotation=30, ha="right", fontsize=9)
+                    ax.set_xticklabels(chart_labels, rotation=30, ha="right", fontsize=9)
+                    _apply_xtick_sizes(ax)
                     ax.set_yticks([])
                     ax.set_yticklabels([])
                     if show_labels:
@@ -7818,11 +8995,13 @@ class ReviewSession:
                 fig, ax = plt.subplots(figsize=bar_figsize, dpi=100)
                 fig.patch.set_facecolor("white")
                 bottoms = np.zeros(len(chart_algos))
+                # 用数值位置画柱：中文标签可能重名（同一中文对应多个 algoType），不能直接当类别用
+                bar_x = np.arange(len(chart_algos))
                 boundaries = []
                 for key, label in status_keys:
                     values = np.array([algo_stats[a][key] for a in chart_algos])
                     ax.bar(
-                        chart_algos, values, bottom=bottoms, label=label,
+                        bar_x, values, bottom=bottoms, label=label,
                         color=colors[label], width=bar_width,
                         edgecolor="none", linewidth=0.0,
                     )
@@ -7878,7 +9057,9 @@ class ReviewSession:
                         spine.set_visible(False)
                 else:
                     ax.grid(axis="y", linestyle="--", alpha=0.5)
-                plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
+                ax.set_xticks(bar_x)
+                ax.set_xticklabels(chart_labels, rotation=30, ha="right")
+                _apply_xtick_sizes(ax)
                 fig.tight_layout()
                 fig.savefig(bar_path, bbox_inches="tight", facecolor="white")
                 plt.close(fig)
@@ -7974,18 +9155,21 @@ class ReviewSession:
         失败时返回空列表，不抛异常，避免影响导出。
         """
         try:
-            result2_path = load_result2_xlsx_path(self.config_path)
-            if result2_path is None or not result2_path.is_file():
-                logging.warning("算法差异：未找到 result-2.xlsx，跳过对比")
-                return [], []
             station_name = str(
                 self.accuracy.get("stationName")
                 or self.accuracy.get("data", {}).get("stationName")
                 or ""
             )
-            result2_names = result2_algorithm_names(result2_path, station_name)
-            if result2_names is None:
+            # 逐个候选文件找「该站点确实有算法明细」的 result-2.xlsx：
+            # 配置路径失效时仍能从周报上传/产出目录里找到可用基线，而不是直接跳过对比。
+            resolved = resolve_result2_xlsx(self.config_path, station_name)
+            if resolved is None:
+                logging.info(
+                    "算法差异：未找到含站点 %s 算法明细的 result-2.xlsx，跳过对比",
+                    station_name or "(空)",
+                )
                 return [], []
+            result2_path, result2_names = resolved
             aliases = load_result2_algorithm_aliases(self.config_path)
         except Exception as exc:
             logging.warning("算法差异对比准备失败：%s", exc)
@@ -8050,19 +9234,15 @@ class ReviewSession:
         return added, missing
 
     def _compare_result2_algorithm_names(self) -> tuple[list[str], list[str]] | None:
-        result2_path = load_result2_xlsx_path(self.config_path)
-        if result2_path is None:
-            return None
-        result2_algorithms = result2_algorithm_names(
-            result2_path,
-            str(
-                self.accuracy.get("stationName")
-                or self.accuracy.get("data", {}).get("stationName")
-                or ""
-            ),
+        station_name = str(
+            self.accuracy.get("stationName")
+            or self.accuracy.get("data", {}).get("stationName")
+            or ""
         )
-        if result2_algorithms is None:
+        resolved = resolve_result2_xlsx(self.config_path, station_name)
+        if resolved is None:
             return None
+        _result2_path, result2_algorithms = resolved
         aliases = load_result2_algorithm_aliases(self.config_path)
         return compare_checklist_and_result2_algorithms(
             checklist_algorithm_records(self.accuracy, self.algo_type_labels),
@@ -8164,6 +9344,7 @@ class ReviewSession:
             self._decorate_inference(categories)
             self._decorate_detail_iou(categories)
             self._decorate_detail_recognition(categories)
+            self._decorate_device_point_names(categories)
             return {
                 "package": self.input_package.name,
                 "categories": categories,
@@ -8185,10 +9366,26 @@ class ReviewSession:
                 "showMarkAllCorrect": self.show_mark_all_correct,
                 "showMarkSameRecognition": self.show_mark_same_recognition,
                 "exitAfterExport": self.exit_after_export,
+                # no 时不弹「[WARN:存在异常点位]」提示、不做 3s 冷却，点击即导出
+                "exportConfirmAbnormal": self.export_confirm_abnormal,
                 "webHotkeys": self.web_hotkeys,
                 "refPanelWidth": self.ref_panel_width,
                 "drawCalibByDefault": self.draw_calib_by_default,
                 "abnormalHotkey": self.abnormal_hotkey,
+                # === patch-abnormal-type-hotkeys ===
+                # 偏移/模糊/遮掩 与「清空状态」的快捷键（authority.yaml 可配，默认 z/x/c 与空格）
+                "abnormalHotkeys": {
+                    "offset": self.abnormal_hotkey_offset,
+                    "blur": self.abnormal_hotkey_blur,
+                    "occlusion": self.abnormal_hotkey_occlusion,
+                    "clear": self.clear_status_hotkey,
+                },
+                # === /patch-abnormal-type-hotkeys ===
+                # === device-point-name-xlsx ===
+                # 仅含 detail_*.zip 的包启用“点位编码/图片名”回退显示，其余包保持原样。
+                "detailPointNameFallback": self.detail_zip is not None,
+                "deviceConfig": dict(self.device_config_info) if self.device_config_info else None,
+                # === /device-point-name-xlsx ===
             }
 
     def navigate(self, category_index: int, image_index: int) -> dict[str, Any]:
@@ -8216,8 +9413,11 @@ class ReviewSession:
                 if not isinstance(images, list) or index < 0 or index >= len(images):
                     raise IndexError(f"点位索引无效: {algo_type}/{index}")
                 images[index]["auditStatus"] = audit_status
-                if audit_status not in (2, 3):
+                # === patch-abnormal-scope-only-problem ===
+                # 「错」(2)/「对」(1)/未标注 与三状态互斥：判定为错误即自动清空偏移/模糊/遮掩
+                if audit_status != 3:
                     images[index].pop("abnormal_type", None)
+                # === /patch-abnormal-scope-only-problem ===
                 calculate_statistics(stat)
                 matched_algo_type = algo_type
                 if audit_status in (2, 3):
@@ -8300,8 +9500,11 @@ class ReviewSession:
                     if str(item.get("recognition") or "") != recognition:
                         continue
                     item["auditStatus"] = audit_status
-                    if audit_status not in (2, 3):
+                    # === patch-abnormal-scope-only-problem ===
+                    # 三状态只属于「问题图片」(3)，批量标记为错误时同步清空原因
+                    if audit_status != 3:
                         item.pop("abnormal_type", None)
+                    # === /patch-abnormal-scope-only-problem ===
                     marked += 1
                     if audit_status in (2, 3):
                         self._ensure_problem_image_record(algo_type, item, audit_status)
@@ -8329,7 +9532,7 @@ class ReviewSession:
         """按点位搜索，返回跳转后的 state。
 
         规范化关键词（去空白、tab、全角空格、零宽字符）。
-        优先级：pointName > pointCode > imageName。
+        优先级：pointName > devicePointName > pointCode > imageName。
         同优先级内，从左到右找第一个命中的项。
         """
         with self.lock:
@@ -8339,8 +9542,13 @@ class ReviewSession:
             categories = self._current_categories()
             if not categories:
                 raise ValueError("accuracy.json 缺少 data.statistic 数组")
+            # === device-point-name-xlsx ===
+            # 设备配置清单导入后，按设备点位名称也能搜到。
+            self._decorate_device_point_names(categories)
+            # === /device-point-name-xlsx ===
             kw_lower = keyword.lower()
-            # 三个字段分别记录首次命中
+            # 各字段分别记录首次命中
+            hit_device_name: tuple[int, int, str] | None = None
             hit_point_name: tuple[int, int, str] | None = None
             hit_point_code: tuple[int, int, str] | None = None
             hit_image_name: tuple[int, int, str] | None = None
@@ -8349,6 +9557,10 @@ class ReviewSession:
                 for image_index, item in enumerate(images):
                     if not isinstance(item, dict):
                         continue
+                    if hit_device_name is None:
+                        device_name = str(item.get("devicePointName") or "").strip()
+                        if device_name and kw_lower in _normalize_search_key(device_name).lower():
+                            hit_device_name = (stat_index, image_index, device_name)
                     if hit_point_name is None:
                         name = str(item.get("pointName") or "").strip()
                         if name and kw_lower in _normalize_search_key(name).lower():
@@ -8361,10 +9573,10 @@ class ReviewSession:
                         image_name = str(item.get("imageName") or "").strip()
                         if image_name and kw_lower in _normalize_search_key(image_name).lower():
                             hit_image_name = (stat_index, image_index, image_name)
-                # 提前退出：三个都命中
-                if hit_point_name and hit_point_code and hit_image_name:
+                # 提前退出：全部命中
+                if hit_device_name and hit_point_name and hit_point_code and hit_image_name:
                     break
-            hit = hit_point_name or hit_point_code or hit_image_name
+            hit = hit_point_name or hit_device_name or hit_point_code or hit_image_name
             if hit is None:
                 raise ValueError(
                     f"未找到点位名称/编码/图片名包含 {keyword!r} 的记录"
@@ -8395,23 +9607,63 @@ class ReviewSession:
             self._persist_state()
             return self.state()
 
-    def mark_abnormal(self, algo_type: str, index: int, abnormal_type: str) -> dict[str, Any]:
+    def mark_abnormal(
+        self,
+        algo_type: str,
+        index: int,
+        abnormal_type: str,
+        advance: bool = False,
+        audit_status: int | None = None,
+    ) -> dict[str, Any]:
+        """绑定异常原因；audit_status 非空时同时改写标注状态（点击三种原因=判定为问题图片）。"""
         with self.lock:
             categories = self.accuracy.get("data", {}).get("statistic")
             if not isinstance(categories, list):
                 raise ValueError("accuracy.json 缺少 data.statistic 数组")
+            if audit_status is not None and audit_status not in (0, 1, 2, 3):
+                raise ValueError(f"auditStatus 无效: {audit_status}")
+            matched = False
             for stat in categories:
                 if not isinstance(stat, dict) or str(stat.get("algoType") or "") != algo_type:
                     continue
                 images = stat.get("imagesData")
                 if not isinstance(images, list) or index < 0 or index >= len(images):
                     raise IndexError(f"点位索引无效: {algo_type}/{index}")
-                
+                item = images[index]
+                abnormal_type = str(abnormal_type or "").strip()
+                target_status = audit_status
+                if target_status is None:
+                    target_status = status_value(item.get("auditStatus"))
+                # === patch-abnormal-scope-only-problem ===
+                # 三状态（偏移/模糊/遮掩）只属于「问题图片」(3)：显式判定为「错」(2) 时不再绑定原因
+                if abnormal_type and target_status == 2:
+                    abnormal_type = ""
+                # === /patch-abnormal-scope-only-problem ===
                 if abnormal_type:
-                    images[index]["abnormal_type"] = abnormal_type
+                    item["abnormal_type"] = abnormal_type
                 else:
-                    images[index].pop("abnormal_type", None)
+                    item.pop("abnormal_type", None)
+
+                if audit_status is not None:
+                    # 点击「偏移/模糊/遮掩」直接判定为问题图片（或调用方指定的状态）；
+                    # 显式判定「错」(2) 时原因已在上方清空，状态仍按调用方落库
+                    item["auditStatus"] = target_status
+                if target_status == 3 and abnormal_type:
+                    self._ensure_problem_image_record(algo_type, item, target_status)
+                calculate_statistics(stat)
+                matched = True
                 break
+            if not matched:
+                raise KeyError(f"不存在的 algoType: {algo_type}")
+
+            if advance:
+                categories_state = self._current_categories()
+                matched_index = next(
+                    (i for i, category in enumerate(categories_state) if category["algoType"] == algo_type),
+                    0,
+                )
+                self._set_position(*self._next_position(matched_index, index, categories_state))
+
             self._persist_state()
             return self.state()
 
@@ -8491,90 +9743,101 @@ class ReviewSession:
             else:
                 raise ValueError("推理引擎未生成输出图片")
 
-    def _copy_unmarked_error_orig_images(self, output_dir: Path) -> None:
-        """将未标记异常状态的错误/问题点位的原始采集图提取到 orig_images。"""
-        if not self.detail_root or not self.detail_root.is_dir():
-            return
+    def _orig_images_export_statuses(self) -> tuple[int, ...]:
+        """辅助原图包收哪些判定结果：0=只「错」(2)、1=只「问题图片」(3)、2=两者都收。"""
+        mode = int(getattr(self, "orig_images_export_mode", ORIG_IMAGES_EXPORT_MODE_DEFAULT))
+        statuses = ORIG_IMAGES_EXPORT_MODE_STATUSES.get(mode)
+        if statuses is None:
+            statuses = ORIG_IMAGES_EXPORT_MODE_STATUSES[ORIG_IMAGES_EXPORT_MODE_DEFAULT]
+        return statuses
+
+    def _collect_orig_images_to_export(self) -> list[tuple[str, str, Path]]:
+        """按 orig_images_export_mode 收集待导出的原图：[(algoType, imageName, 源文件)]。
+
+        只按 auditStatus 过滤，不再看 abnormal_type，因此偏移/模糊/遮掩这三对象
+        标出来的点位在 mode 1/2 下也会进包。
+        """
+        if not getattr(self, "detail_root", None) or not self.detail_root.is_dir():
+            return []
         orig_root = self.detail_root / "orig_images"
         if not orig_root.is_dir():
-            return
+            return []
 
+        statuses = self._orig_images_export_statuses()
+        collected: list[tuple[str, str, Path]] = []
         for stat in self.accuracy.get("data", {}).get("statistic", []):
             algo_type = str(stat.get("algoType") or "").strip()
             for item in stat.get("imagesData", []):
                 if not isinstance(item, dict):
                     continue
-                status = status_value(item.get("auditStatus"))
-                abn = str(item.get("abnormal_type") or "").strip()
-                
-                # 判定为错/问题图片，且没有指定偏移/模糊/遮掩
-                if status in (2, 3) and not abn:
-                    image_name = str(item.get("imageName") or "").strip()
-                    if not image_name:
-                        continue
-                    src = orig_root / algo_type / image_name
-                    if not src.is_file():
-                        logging.warning("导出辅助原图缺失: %s", src)
-                        continue
-                    dest_dir = output_dir / "orig_images" / algo_type
-                    dest_dir.mkdir(parents=True, exist_ok=True)
-                    dest = dest_dir / image_name
-                    try:
-                        shutil.copy2(src, dest)
-                    except Exception as exc:
-                        logging.warning("复制辅助原图失败: %s -> %s (%s)", src, dest, exc)
+                if status_value(item.get("auditStatus")) not in statuses:
+                    continue
+                image_name = str(item.get("imageName") or "").strip()
+                if not image_name:
+                    continue
+                src = orig_root / algo_type / image_name
+                if not src.is_file():
+                    logging.warning("导出辅助原图缺失: %s", src)
+                    continue
+                collected.append((algo_type, image_name, src))
+        return collected
+
+    def _copy_unmarked_error_orig_images(self, output_dir: Path) -> None:
+        """按 orig_images_export_mode 把原始采集图提取到 orig_images 目录。"""
+        for algo_type, image_name, src in self._collect_orig_images_to_export():
+            dest_dir = output_dir / "orig_images" / algo_type
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / image_name
+            try:
+                shutil.copy2(src, dest)
+            except Exception as exc:
+                logging.warning("复制辅助原图失败: %s -> %s (%s)", src, dest, exc)
 
     def _zip_unmarked_error_orig_images(self, output_dir: Path) -> Path | None:
-        """将未标记异常状态的错误/问题点位的原始采集图提取并压缩成 zip。"""
-        if not getattr(self, "detail_root", None) or not self.detail_root.is_dir():
-            return None
-        orig_root = self.detail_root / "orig_images"
-        if not orig_root.is_dir():
+        """按 orig_images_export_mode 把原始采集图打包成 orig_images-*.zip。"""
+        items = self._collect_orig_images_to_export()
+        if not items:
+            logging.info(
+                "辅助原图包: 无匹配点位（orig_images_export_mode=%s），跳过打包",
+                self.orig_images_export_mode,
+            )
             return None
 
-        has_files = False
+        logging.info(
+            "辅助原图包: 共 %d 张（orig_images_export_mode=%s，收 auditStatus=%s）",
+            len(items),
+            self.orig_images_export_mode,
+            "/".join(str(status) for status in self._orig_images_export_statuses()),
+        )
+
         temp_orig_dir = output_dir / "orig_images_temp"
-        
-        for stat in self.accuracy.get("data", {}).get("statistic", []):
-            algo_type = str(stat.get("algoType") or "").strip()
-            for item in stat.get("imagesData", []):
-                if not isinstance(item, dict):
-                    continue
-                status = status_value(item.get("auditStatus"))
-                abn = str(item.get("abnormal_type") or "").strip()
-                
-                # 判定为错/问题图片，且没有指定偏移/模糊/遮掩
-                if status in (2, 3) and not abn:
-                    image_name = str(item.get("imageName") or "").strip()
-                    if not image_name:
-                        continue
-                    src = orig_root / algo_type / image_name
-                    if not src.is_file():
-                        logging.warning("导出辅助原图缺失: %s", src)
-                        continue
-                    dest_dir = temp_orig_dir / algo_type
-                    dest_dir.mkdir(parents=True, exist_ok=True)
-                    dest = dest_dir / image_name
-                    try:
-                        shutil.copy2(src, dest)
-                        has_files = True
-                    except Exception as exc:
-                        logging.warning("复制辅助原图失败: %s -> %s (%s)", src, dest, exc)
-        
-        if not has_files:
-            if temp_orig_dir.is_dir():
-                shutil.rmtree(temp_orig_dir, ignore_errors=True)
+        if temp_orig_dir.is_dir():
+            shutil.rmtree(temp_orig_dir, ignore_errors=True)
+
+        copied = 0
+        for algo_type, image_name, src in items:
+            dest_dir = temp_orig_dir / algo_type
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / image_name
+            try:
+                shutil.copy2(src, dest)
+                copied += 1
+            except Exception as exc:
+                logging.warning("复制辅助原图失败: %s -> %s (%s)", src, dest, exc)
+
+        if not copied:
+            shutil.rmtree(temp_orig_dir, ignore_errors=True)
             return None
 
         out_name = self.input_package.stem.replace("未审核", "")
         zip_path = output_dir / f"orig_images-{out_name}.zip"
-        
+
         import zipfile
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for path in sorted(temp_orig_dir.rglob("*")):
                 if path.is_file():
                     zf.write(path, path.relative_to(temp_orig_dir).as_posix())
-                    
+
         shutil.rmtree(temp_orig_dir, ignore_errors=True)
         return zip_path
 
@@ -8594,6 +9857,7 @@ class ReviewSession:
                 source_image_root=self.image_root,
                 metadata=dict(self.metadata),
                 detail_records=self.detail_records,
+                box_color=self.calib_box_color,
             )
             
             # 生成辅助原图文件夹
@@ -8636,6 +9900,9 @@ class ReviewWorkspace:
         self.lock = threading.RLock()
         self.upload_root = self.temp_root / "uploads"
         self.upload_root.mkdir(parents=True, exist_ok=True)
+        # === device-point-name-xlsx ===
+        self.device_config_upload: Path | None = None
+        # === /device-point-name-xlsx ===
 
     def _session_kwargs(self) -> dict[str, Any]:
         return self.options.session_kwargs()
@@ -8670,6 +9937,15 @@ class ReviewWorkspace:
                             shutil.rmtree(source_package.parent, ignore_errors=True)
                 except Exception:
                     logging.warning("m 模式清理上传临时文件失败: %s", source_package)
+            # === device-point-name-xlsx ===
+            device_config_upload = self.device_config_upload
+            self.device_config_upload = None
+            if device_config_upload is not None:
+                try:
+                    shutil.rmtree(device_config_upload, ignore_errors=True)
+                except Exception:
+                    logging.warning("m 模式清理设备配置清单失败: %s", device_config_upload)
+            # === /device-point-name-xlsx ===
 
     def phase(self) -> str:
         if self.exported is not None:
@@ -8695,6 +9971,9 @@ class ReviewWorkspace:
             payload = self.session.state()
             payload["phase"] = self.phase()
             payload["sourcePackage"] = self.source_package.name if self.source_package else None
+            # === device-point-name-xlsx ===
+            payload["detailAvailable"] = self.session.detail_zip is not None
+            # === /device-point-name-xlsx ===
             if self.exported is not None:
                 payload["exported"] = {
                     "package": str(self.exported.package),
@@ -8755,6 +10034,126 @@ class ReviewWorkspace:
             logging.info("m 模式导入完成: %s -> %s", uploaded_path, prepared_path)
             return self.state()
 
+    # === device-point-name-xlsx ===
+    def import_device_config_stream(
+        self, filename: str, source: Any, length: int
+    ) -> dict[str, Any]:
+        """导入设备配置清单（xlsx）：仅含 detail_*.zip 的包可用。
+
+        解析「设备点位ID → 设备点位名称」映射，并把 xlsx 的变电站名称与压缩包
+        站点名一起写日志，便于确认是否选错了包。
+        """
+        if length <= 0:
+            raise ValueError("上传文件为空")
+        with self.lock:
+            session = self.session
+        if session is None:
+            raise ValueError("请先导入离线包，再导入设备配置清单")
+        if session.detail_zip is None:
+            raise ValueError("该离线包不含 detail_*.zip，无需导入设备配置清单")
+        original_name = Path(str(filename or "")).name
+        original_suffix = Path(original_name).suffix.lower()
+        if original_suffix not in DEVICE_CONFIG_SUFFIXES:
+            raise ValueError("设备配置清单仅支持 .xlsx / .xlsm 格式")
+        stem = sanitize_stem(Path(original_name).stem, "device_config", max_length=100)
+        safe_name = f"{stem}{original_suffix}"
+        timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+        upload_dir = self.upload_root / f"device_config_{timestamp}"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        uploaded_path = upload_dir / safe_name
+        try:
+            with uploaded_path.open("wb") as output:
+                remaining = length
+                while remaining > 0:
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("上传文件读取不完整")
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            parsed = load_device_config_xlsx(uploaded_path)
+            package_path = self.source_package or session.input_package
+            package_name = Path(package_path).name
+            package_station = str(session.metadata.get("stationName") or "").strip()
+            report = evaluate_device_config(
+                parsed, package_name, package_station, session.all_point_codes()
+            )
+            session.apply_device_config(parsed, report)
+        except Exception:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+            raise
+        with self.lock:
+            previous = self.device_config_upload
+            self.device_config_upload = upload_dir
+        if previous is not None and previous != upload_dir:
+            shutil.rmtree(previous, ignore_errors=True)
+        self._log_device_config_report(parsed, report, package_name, package_station)
+        return {"ok": True, "deviceConfig": report, "state": self.state()}
+
+    def _log_device_config_report(
+        self,
+        parsed: dict[str, Any],
+        report: dict[str, Any],
+        package_name: str,
+        package_station: str,
+    ) -> None:
+        """页面导入与门户随包上传共用一套日志口径。"""
+        if report["consistent"]:
+            logging.info(
+                "设备配置清单已导入：变电站名称=%s（明细 %s 行 / 映射 %s 个点位ID）"
+                " | 压缩包=%s（站点=%s）| 点位ID命中 %s/%s（%.1f%%）",
+                report["stationText"],
+                report["rows"],
+                len(parsed["pointNames"]),
+                package_name,
+                package_station or "未知",
+                report["pointMatched"],
+                report["pointTotal"],
+                report["pointRatio"] * 100,
+            )
+        else:
+            logging.warning(
+                "设备配置清单与压缩包疑似不是同一个，请返回导入页重选压缩包："
+                "变电站名称=%s | 压缩包=%s（站点=%s）| 点位ID命中 %s/%s（%.1f%%）",
+                report["stationText"],
+                package_name,
+                package_station or "未知",
+                report["pointMatched"],
+                report["pointTotal"],
+                report["pointRatio"] * 100,
+            )
+
+    def apply_device_config_path(self, config_path: Path) -> dict[str, Any]:
+        """门户上传：与压缩包一起提交的设备配置清单，进标注页前直接应用。"""
+        with self.lock:
+            session = self.session
+        if session is None:
+            raise ValueError("请先导入离线包，再应用设备配置清单")
+        if session.detail_zip is None:
+            logging.info("该离线包不含 detail_*.zip，跳过设备配置清单")
+            return {"ok": False, "deviceConfig": None}
+        config_path = Path(config_path)
+        if config_path.suffix.lower() not in DEVICE_CONFIG_SUFFIXES:
+            raise ValueError("设备配置清单仅支持 .xlsx / .xlsm 格式")
+        parsed = load_device_config_xlsx(config_path)
+        package_path = self.source_package or session.input_package
+        package_name = Path(package_path).name
+        package_station = str(session.metadata.get("stationName") or "").strip()
+        report = evaluate_device_config(
+            parsed, package_name, package_station, session.all_point_codes()
+        )
+        session.apply_device_config(parsed, report)
+        self._log_device_config_report(parsed, report, package_name, package_station)
+        return {"ok": True, "deviceConfig": report}
+
+    def ensure_point_names(self) -> None:
+        """进入标注流程前的点位名称校验（含 detail 的包才生效）。"""
+        with self.lock:
+            session = self.session
+        if session is None:
+            return
+        session.ensure_point_names()
+    # === /device-point-name-xlsx ===
+
     def load_package(self, package_path: Path) -> None:
         with self.lock:
             self.reset()
@@ -8797,6 +10196,25 @@ class ReviewWorkspace:
 
 class ReviewRequestHandler(BaseHTTPRequestHandler):
     server: "ReviewHTTPServer"
+
+    # === patch-client-disconnect ===
+    def handle_one_request(self) -> None:
+        """浏览器切图时会主动取消尚未完成的图片请求。
+
+        Windows 上表现为 WinError 10053 / 10054（ConnectionAbortedError /
+        ConnectionResetError），属于对端正常断开，不是业务错误；这里静默收尾，
+        避免 socketserver 为每次切图打印一整段 traceback。
+        """
+        try:
+            super().handle_one_request()
+        except (ConnectionError, TimeoutError) as exc:
+            logging.debug(
+                "请求未完成，浏览器已断开: %s (%s)",
+                getattr(self, "path", ""),
+                exc,
+            )
+            self.close_connection = True
+    # === /patch-client-disconnect ===
 
     def log_message(self, format: str, *args: Any) -> None:
         logging.info("Web %s - %s", self.address_string(), format % args)
@@ -8943,12 +10361,23 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         import numpy as np
         img = cv2.imread(str(image_path))
         if img is None:
+            # 中文路径 cv2.imread 会失败，回退 PIL 读取
+            try:
+                from PIL import Image as PILImage
+                with PILImage.open(image_path) as pil_img:
+                    img = cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
+            except Exception as exc:
+                logging.warning("标定图读取失败: %s (%s)", image_path, exc)
+                img = None
+        if img is None:
             self.send_json({"error": "无法读取图片"}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
             
         if pts:
             polygon = np.array(pts, np.int32).reshape((-1, 1, 2))
-            cv2.polylines(img, [polygon], isClosed=True, color=(255, 150, 200), thickness=2)
+            box_bgr = parse_box_bgr(getattr(session, "calib_box_color", DEFAULT_BOX_COLOR))
+            box_thickness = int(getattr(session, "calib_box_thickness", 2) or 2)
+            cv2.polylines(img, [polygon], isClosed=True, color=box_bgr, thickness=box_thickness)
             
         _, buffer = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 92])
         payload = buffer.tobytes()
@@ -8998,7 +10427,20 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/import":
                 filename = parse_qs(parsed.query).get("filename", ["offline_package.zip"])[0]
                 result = self.server.workspace.import_package_stream(filename, self.rfile, length)
-                self.send_json({"package": result.get("package"), "phase": result.get("phase", "review")})
+                self.send_json({
+                    "package": result.get("package"),
+                    "phase": result.get("phase", "review"),
+                    "sourcePackage": result.get("sourcePackage"),
+                    "detailAvailable": bool(result.get("detailAvailable")),
+                    "stationName": (result.get("metadata") or {}).get("stationName") or "",
+                })
+                return
+            if parsed.path == "/api/device-config":
+                filename = parse_qs(parsed.query).get("filename", ["device_config.xlsx"])[0]
+                result = self.server.workspace.import_device_config_stream(
+                    filename, self.rfile, length
+                )
+                self.send_json(result)
                 return
             if parsed.path == "/api/reset":
                 self.server.workspace.reset()
@@ -9101,10 +10543,13 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/mark-abnormal":
                 if session is None:
                     raise ValueError("尚未导入离线包")
+                raw_status = payload.get("auditStatus")
                 result = session.mark_abnormal(
                     str(payload.get("algoType") or ""),
                     int(payload.get("index")),
                     str(payload.get("abnormalType") or ""),
+                    bool(payload.get("advance", False)),
+                    None if raw_status is None else int(raw_status),
                 )
                 self.send_json(result)
                 return
@@ -9129,6 +10574,16 @@ class ReviewHTTPServer(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], workspace: ReviewWorkspace) -> None:
         super().__init__(address, ReviewRequestHandler)
         self.workspace = workspace
+
+    # === patch-client-disconnect ===
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """连接被对端关闭时不打印 traceback（切图、关页面、刷新都会触发）。"""
+        error = sys.exc_info()[1]
+        if isinstance(error, (ConnectionError, TimeoutError)):
+            logging.debug("浏览器已断开连接: %s (%s)", client_address, error)
+            return
+        super().handle_error(request, client_address)
+    # === /patch-client-disconnect ===
 
 
 def create_review_server(host: str, preferred_port: int, workspace: ReviewWorkspace) -> ReviewHTTPServer:
@@ -9287,6 +10742,7 @@ def run_interactive_mode(
     database_path: Path | None = None,
     state_dir: Path | None = None,
     source_package: Path | None = None,
+    device_config_path: Path | None = None,
 ) -> int:
     from tempfile import TemporaryDirectory
 
@@ -9299,6 +10755,9 @@ def run_interactive_mode(
     show_auto_click = load_yaml_yes(config_path, SHOW_AUTO_CLICK_KEY)
     show_mark_all_correct = load_yaml_yes(config_path, SHOW_MARK_ALL_CORRECT_KEY)
     show_mark_same_recognition = load_yaml_yes(config_path, SHOW_MARK_SAME_RECOGNITION_KEY)
+    # 默认 yes：保持原有的「异常点位二次确认 + 3s 冷却」；显式写 no 才改为点击即导出
+    export_confirm_abnormal = load_yaml_bool(config_path, EXPORT_CONFIRM_ABNORMAL_KEY, True)
+    orig_images_export_mode = load_orig_images_export_mode(config_path)
     web_hotkeys = load_web_hotkeys(config_path)
     newkeywords = load_yaml_list(config_path, NEW_KEYWORDS_KEY, keep_empty=True)
     default_wrong_keywords = load_yaml_list(config_path, DEFAULT_WRONG_KEY)
@@ -9332,6 +10791,7 @@ def run_interactive_mode(
     )
     draw_calib_by_default = load_draw_calib_by_default(config_path)
     abnormal_hotkey = load_authority_abnormal_hotkey(Path(__file__).resolve().parent)
+    abnormal_type_hotkeys = load_authority_abnormal_type_hotkeys(Path(__file__).resolve().parent)
     auto_offset_threshold = load_authority_auto_offset_threshold(Path(__file__).resolve().parent)
     checklist_style = load_yaml_scalar(config_path, "checklist_style", "classic").strip() or "classic"
     mode2_box_color = load_yaml_scalar(config_path, "mode2_box_color", "blue").strip() or "blue"
@@ -9339,6 +10799,11 @@ def run_interactive_mode(
         mode2_box_thickness = int(load_yaml_scalar(config_path, "mode2_box_thickness", "3").strip())
     except ValueError:
         mode2_box_thickness = 3
+    calib_box_color = load_yaml_scalar(config_path, "calib_box_color", DEFAULT_BOX_COLOR).strip() or DEFAULT_BOX_COLOR
+    try:
+        calib_box_thickness = int(load_yaml_scalar(config_path, "calib_box_thickness", "2").strip())
+    except ValueError:
+        calib_box_thickness = 2
     raise_process_priority()
     if state_dir is not None and review_snapshot_enabled:
         try:
@@ -9384,6 +10849,8 @@ def run_interactive_mode(
         checklist_style=checklist_style,
         mode2_box_color=mode2_box_color,
         mode2_box_thickness=mode2_box_thickness,
+        calib_box_color=calib_box_color,
+        calib_box_thickness=calib_box_thickness,
         recognition_red_keywords=recognition_red_keywords,
         point_name_red_keywords=point_name_red_keywords,
         point_name_end_open=point_name_end_open,
@@ -9395,6 +10862,12 @@ def run_interactive_mode(
         show_mark_all_correct=show_mark_all_correct,
         show_mark_same_recognition=show_mark_same_recognition,
         exit_after_export=True,
+        export_confirm_abnormal=export_confirm_abnormal,
+        orig_images_export_mode=orig_images_export_mode,
+        abnormal_hotkey_offset=abnormal_type_hotkeys["offset"],
+        abnormal_hotkey_blur=abnormal_type_hotkeys["blur"],
+        abnormal_hotkey_occlusion=abnormal_type_hotkeys["occlusion"],
+        clear_status_hotkey=abnormal_type_hotkeys["clear"],
         recheck_wrong_and_problem=recheck_wrong_and_problem,
         review_snapshot_enabled=review_snapshot_enabled,
         web_hotkeys=web_hotkeys,
@@ -9427,6 +10900,14 @@ def run_interactive_mode(
                     database_path=database_path,
                 )
             )
+            # 门户随压缩包一并上传的设备配置清单：直接应用，缺字段/不匹配只记日志不阻断
+            if device_config_path is not None:
+                try:
+                    workspace.apply_device_config_path(Path(device_config_path))
+                except Exception as exc:
+                    logging.warning("设备配置清单应用失败（%s）：%s", device_config_path, exc)
+            # 含 detail 的包：pointName 为空又补不上设备点位名称时，不进入标注流程
+            workspace.ensure_point_names()
         server = create_review_server(server_host, port, workspace)
         browser_host = "127.0.0.1" if server_host in ("", "0.0.0.0", "::") else server_host
         local_url = f"http://{browser_host}:{server.server_port}/"
