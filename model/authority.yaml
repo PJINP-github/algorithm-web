@@ -757,10 +757,10 @@ Trueno_Points:
 #  - embed_image_limit：最多为多少行嵌图，0 = 不限制（图多时建议设上限）
 Trueno_Batch_Stats:
   embed_images: true
-  max_side: 320
+  max_side: 1080
   format: png
-  compress_level: 6
-  jpeg_quality: 88
+  compress_level: 3
+  jpeg_quality: 92
   embed_image_limit: 0
 
 # === appended by patch-storage-paths ===
@@ -1006,12 +1006,13 @@ Offline_Review:
   # 绑定异常状态快捷键（默认小键盘点 .）
   abnormal_hotkey: "."
   # === patch-abnormal-type-hotkeys ===
-  # 偏移 / 模糊 / 遮掩 三个按钮的快捷键：与点击按钮完全等价
+  # 偏移 / 模糊 / 遮掩 / 失误 四个按钮的快捷键：与点击按钮完全等价
   # （绑定原因 + 判定为「问题图片」+ 自动跳下一个；再按同一个键 = 解除绑定）
   abnormal_hotkeys:
     offset: "z"
     blur: "x"
     occlusion: "c"
+    mistake: "v"
   # 清空当前点位状态（回到「未标注」并解绑原因），默认空格；写成 "" 可禁用
   clear_status_hotkey: " "
   # === /patch-abnormal-type-hotkeys ===

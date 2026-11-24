@@ -160,10 +160,12 @@ def render_inference_image(
     point_name_color: str = "#57d38c",
     pointName_position: str = "top_left",
 ) -> np.ndarray:
-    """在图像上绘制检测框和识别文本（中文用 PIL 渲染）。"""
+    """在图像上绘制检测框和识别文本（中文用 PIL 渲染）。
+
+    draw_boxes 只控制「框线」这一层：关掉框线时，识别文字与点位名照常绘制，
+    避免出现“关闭画框连带所有文字一起消失”的观感问题。
+    """
     output = image_bgr.copy()
-    if not draw_boxes:
-        return output
     green = _hex_to_bgr(box_color_green, (0, 255, 0))
     red = _hex_to_bgr(box_color_red, (0, 0, 255))
     recog_bgr = _hex_to_bgr(recognition_color, (0, 215, 255))
@@ -182,7 +184,9 @@ def render_inference_image(
             color = red
         else:
             color = (0, 255, 0)
-        cv2.rectangle(output, (x1, y1), (x2, y2), color, lw)
+        if draw_boxes:
+            cv2.rectangle(output, (x1, y1), (x2, y2), color, lw)
+        # 即使不画框，也要登记框位置作为文字锚点
         valid.append((x1, y1, x2, y2))
     if (draw_recognition and recognition_text and valid) or (draw_pointName and point_name and valid):
         pil_image = Image.fromarray(cv2.cvtColor(output, cv2.COLOR_BGR2RGB))

@@ -154,13 +154,14 @@ def load_authority_abnormal_hotkey(model_root: Path) -> str:
 
 
 # === patch-abnormal-type-hotkeys ===
-# 偏移 / 模糊 / 遮掩 三个按钮的快捷键（authority.yaml -> Offline_Review.abnormal_hotkeys）
+# 偏移 / 模糊 / 遮掩 / 失误 四个按钮的快捷键（authority.yaml -> Offline_Review.abnormal_hotkeys）
 ABNORMAL_TYPE_KEYS: tuple[tuple[str, str], ...] = (
     ("offset", "偏移"),
     ("blur", "模糊"),
     ("occlusion", "遮掩"),
+    ("mistake", "失误"),
 )
-DEFAULT_ABNORMAL_TYPE_HOTKEYS = {"offset": "z", "blur": "x", "occlusion": "c"}
+DEFAULT_ABNORMAL_TYPE_HOTKEYS = {"offset": "z", "blur": "x", "occlusion": "c", "mistake": "v"}
 DEFAULT_CLEAR_STATUS_HOTKEY = " "
 
 
@@ -177,12 +178,12 @@ def _normalize_hotkey_text(value: Any) -> str:
 
 
 def load_authority_abnormal_type_hotkeys(model_root: Path) -> dict[str, str]:
-    """读取 Offline_Review.abnormal_hotkeys（偏移/模糊/遮掩）与 clear_status_hotkey。
+    """读取 Offline_Review.abnormal_hotkeys（偏移/模糊/遮掩/失误）与 clear_status_hotkey。
 
-    返回 {"offset": ..., "blur": ..., "occlusion": ..., "clear": ...}。
-    - abnormal_hotkeys 缺省或某键留空 → 用默认 z / x / c；
+    返回 {"offset": ..., "blur": ..., "occlusion": ..., "mistake": ..., "clear": ...}。
+    - abnormal_hotkeys 缺省或某键留空 → 用默认 z / x / c / v；
     - clear_status_hotkey 缺省 → 空格；显式写成空串表示禁用；
-    - 键名也接受中文（偏移/模糊/遮掩）。
+    - 键名也接受中文（偏移/模糊/遮掩/失误）。
     """
     result = dict(DEFAULT_ABNORMAL_TYPE_HOTKEYS)
     result["clear"] = DEFAULT_CLEAR_STATUS_HOTKEY
@@ -406,6 +407,672 @@ def _detail_mark_polygons(record: dict[str, Any], algo_type: str) -> list[Any]:
         for area in areas:
             candidates.append(area)
     return candidates
+
+
+# === patch-annotation-overlay ===
+# 标注页三框：小识别框(黄) / 推理结果大框(青) / 标定框(蓝虚线)。
+# 仅在包内含 detail_*.zip 时启用；无 detail 的包不走到这里。
+OVERLAY_SMALL_COLOR = (255, 214, 10)
+OVERLAY_OUTER_COLOR = (0, 232, 255)
+OVERLAY_CALIB_COLOR = (36, 148, 255)
+OVERLAY_SMALL_WIDTH = 2
+OVERLAY_OUTER_WIDTH = 3
+OVERLAY_CALIB_WIDTH = 3
+OVERLAY_FONT_CANDIDATES = (
+    "C:/Windows/Fonts/msyhbd.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+)
+
+
+# === patch-overlay-image-mode ===
+# config-*.yaml 的 Annotation_Image_Mode：标注页主图怎么出图。
+#   default —— 底图取 image_result_*.zip 的平台渲染图（OpenCV 已画好推理框），
+#              先适当放大，再叠加黄色小目标框（序号+状态+置信度）
+#   overlay —— 底图取 detail 包内原图，叠加小目标框/推理大框/标定框三层
+#   plain   —— 同 default 底图，但不画任何识别框
+OVERLAY_MODES = ("default", "overlay", "plain")
+OVERLAY_MODE_DEFAULT = "overlay"
+OVERLAY_MODE_ALIASES = {
+    "platform": "default",
+    "result": "default",
+    "orig": "overlay",
+    "raw": "plain",
+}
+OVERLAY_ZOOM_DEFAULT = 1.5
+OVERLAY_MAX_WIDTH_DEFAULT = 2880
+
+
+# === patch-gray-problem-image ===
+# 黑白底图自动判定默认值；实际开关与阈值见 config-*.yaml 的 gray_problem_image 段。
+# 做法：先剔除平台推理框的红/绿像素（255,0,0 / 0,255,0），再统计剩余像素——
+#   画面几乎全部无彩（gray_ratio 高）+ 没有成片/明显的彩色（strong_ratio 低）
+#   → 黑白图片 → 直接判「问题图片」。
+# 严格模式（宁可漏检，不可误判）：只认「真·黑白」。画面里只要有成片的彩色——
+#   黄色铭牌、红/橙指示灯排、亮蓝 LCD 屏、彩色按钮——就按正常彩色图走原流程，
+#   哪怕这些彩色只占 1%~2% 面积。四条同时满足才判黑白：
+#     gray_ratio >= gray_ratio   且  strong_ratio <= max_strong_ratio
+#   且  high_chroma_ratio <= max_high_chroma_ratio
+#   且  solid_ratio <= max_solid_ratio
+# solid_ratio 是「成片彩色」占比：把红/绿像素做 solid_erode 次腐蚀，
+#   细线（平台推理框，2~4 像素宽）会被腐蚀干净，实心块（红色按钮、指示灯、
+#   黄色铭牌）腐蚀后仍在。用于区分「底图只有红/绿框线」与「画面本身有彩色物体」，
+#   否则按钮这类实心红物体会被当成框线剔除，灰白柜体 + 红灯的彩图就被误判成黑白。
+# 实测（陕西闵村/高庙山 1523 张，640 边长）：真黑白图 solid_ratio = 0%；
+#   灰白柜体 + 红按钮/橙指示灯的彩图为 0.01%~1.4%。
+GRAY_PROBLEM_DEFAULTS: dict[str, Any] = {
+    "enabled": False,
+    "chroma_tolerance": 18.0,   # chroma <= 18 视作无彩（黑白）像素
+    "gray_ratio": 0.92,         # 无彩像素占（剔除框线后的）比例下限
+    "strong_chroma": 40.0,      # 显著彩色门限：chroma >= 40 才算「有彩」
+    "max_strong_ratio": 0.01,   # 显著彩色像素占比上限（严格）
+    "high_chroma": 60.0,        # 高彩门限：chroma >= 60 才算「明显彩色」
+    "max_high_chroma_ratio": 0.0005,  # 高彩像素占比上限（严格：640 边长约 115 像素）
+    "solid_erode": 3,           # 成片彩色检测的腐蚀次数（像素），3 可滤掉 7 像素以内的细线
+    "max_solid_ratio": 0.00002,  # 成片彩色占比上限（640 边长约 5 像素，等同于「不允许有成片彩色」）
+    "max_box_ratio": 0.25,      # 红/绿像素占比上限，超过说明本身就是彩色图
+    "analysis_side": 640,       # 分析前缩到的最长边，越小越快
+    # 不适用本判定的算法类别：这些类别即使是黑白图片也放行，交人工判定
+    "exclude_algo_types": [],
+    # 只对这些类别生效（白名单）；为空表示全部类别都适用
+    "include_algo_types": [],
+}
+
+
+def _gray_problem_pattern_match(algo_type: str, patterns: Any) -> bool:
+    """algo_type 是否命中 patterns 中的任一项（支持 * 通配，如 switch_*）。"""
+    from fnmatch import fnmatchcase
+
+    name = str(algo_type or "").strip()
+    if not name:
+        return False
+    if isinstance(patterns, str):
+        patterns = patterns.replace("，", ",").split(",")
+    for raw in patterns or ():
+        pattern = str(raw or "").strip()
+        if not pattern:
+            continue
+        if pattern == name or fnmatchcase(name, pattern):
+            return True
+    return False
+
+
+def gray_problem_algo_enabled(algo_type: str, config: dict[str, Any] | None = None) -> bool:
+    """该算法类别是否参与黑白问题图判定。
+
+    include_algo_types 非空时只对其中列出的类别生效；
+    exclude_algo_types 列出的类别一律放行（黑白也交人工判定）。
+    """
+    config = GRAY_PROBLEM_DEFAULTS if config is None else config
+    if not str(algo_type or "").strip():
+        return False
+    include = config.get("include_algo_types") or []
+    exclude = config.get("exclude_algo_types") or []
+    if include and not _gray_problem_pattern_match(algo_type, include):
+        return False
+    if exclude and _gray_problem_pattern_match(algo_type, exclude):
+        return False
+    return True
+
+
+def load_gray_problem_config(config_path: Path) -> dict[str, Any]:
+    """读取 config-*.yaml 的 gray_problem_image 段；缺省/异常时用内置默认值。"""
+    config = dict(GRAY_PROBLEM_DEFAULTS)
+    if not config_path.is_file():
+        return config
+    try:
+        import yaml
+
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8-sig")) or {}
+    except Exception as exc:
+        logging.warning("读取 gray_problem_image 配置失败: %s", exc)
+        return config
+    if not isinstance(data, dict):
+        return config
+    section = data.get("gray_problem_image")
+    if not isinstance(section, dict):
+        return config
+    for key in (
+        "chroma_tolerance",
+        "gray_ratio",
+        "strong_chroma",
+        "max_strong_ratio",
+        "high_chroma",
+        "max_high_chroma_ratio",
+        "solid_erode",
+        "max_solid_ratio",
+        "max_box_ratio",
+        "analysis_side",
+    ):
+        if key not in section:
+            continue
+        try:
+            config[key] = float(section[key])
+        except (TypeError, ValueError):
+            logging.warning("gray_problem_image.%s 不是数字，已忽略: %r", key, section[key])
+    if "enabled" in section:
+        value = section["enabled"]
+        if isinstance(value, bool):
+            config["enabled"] = value
+        else:
+            config["enabled"] = str(value).strip().lower() in (
+                "1", "true", "yes", "y", "on", "启用", "是",
+            )
+    for key in ("include_algo_types", "exclude_algo_types"):
+        if key in section:
+            config[key] = _gray_problem_algo_list(section[key])
+    # 容错：这两个列表误写到顶层（漏缩进）时同样生效
+    for key in ("include_algo_types", "exclude_algo_types"):
+        extra = _gray_problem_algo_list(data.get(key))
+        if extra:
+            merged = list(config.get(key) or [])
+            merged.extend(extra)
+            config[key] = list(dict.fromkeys(merged))
+    config["analysis_side"] = int(config["analysis_side"] or 0)
+    return config
+
+
+def _gray_problem_algo_list(value: Any) -> list[str]:
+    """把类别配置规整成列表：支持 YAML 列表、逗号分隔字符串、None。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw_items = value.replace("，", ",").split(",")
+    elif isinstance(value, (list, tuple, set)):
+        raw_items = [str(item) for item in value]
+    else:
+        logging.warning("gray_problem_image 类别列表需为列表或逗号分隔字符串，已忽略: %r", value)
+        return []
+    return [item.strip() for item in raw_items if item and item.strip()]
+
+
+def analyze_gray_image(path: Path, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """CV 分析一张底图是不是黑白（无彩）图片。
+
+    返回 gray_ratio / strong_ratio / high_chroma_ratio / solid_ratio / color_ratio
+    / mean_chroma / box_ratio / is_gray：
+    gray_ratio        剔除红/绿像素后，chroma <= chroma_tolerance 的像素占比；
+    strong_ratio      剔除红/绿像素后，chroma >= strong_chroma（有彩）的像素占比；
+    high_chroma_ratio 剔除红/绿像素后，chroma >= high_chroma（明显彩色）的像素占比；
+    solid_ratio       红/绿像素腐蚀 solid_erode 次后仍剩的占比，即「成片彩色」面积
+                      （细框线被腐蚀掉，红按钮/指示灯/铭牌这类实心块留下来）；
+    color_ratio       剔除红/绿像素后，chroma >= 8 的像素占比（仅诊断）；
+    mean_chroma       剔除红/绿像素后的平均色度（仅诊断）；
+    box_ratio         被剔除的红/绿像素占比（平台推理框占画面的大小）。
+
+    判定四条同时满足才算黑白：画面几乎全部无彩 + 高彩像素极少 + 没有成片彩色。
+    红/绿像素单独剔除，是为了兼容「底图黑白、只有推理框是红/绿色」的情况；
+    solid_ratio 则防止把「红按钮/指示灯」这类实心红物件当成框线一起剔除——
+    没有它，灰白柜体 + 三个红按钮的正常彩照会被误判成黑白（实测误判过）。
+    严格模式：宁可漏检真黑白，也不把正常彩色图误判成问题图片。
+    """
+    config = dict(GRAY_PROBLEM_DEFAULTS) if config is None else config
+    result: dict[str, Any] = {
+        "gray_ratio": 0.0,
+        "strong_ratio": 1.0,
+        "high_chroma_ratio": 1.0,
+        "solid_ratio": 1.0,
+        "color_ratio": 1.0,
+        "mean_chroma": 255.0,
+        "box_ratio": 1.0,
+        "is_gray": False,
+    }
+    try:
+        import numpy as np
+        from PIL import Image as PILImage
+
+        side = int(config.get("analysis_side") or 0)
+        with PILImage.open(path) as source:
+            if side:
+                # draft 让 JPEG 按 1/2、1/4 直接解码，避免整张 4K 图全量解码
+                try:
+                    source.draft("RGB", (side, side))
+                except (OSError, ValueError):
+                    pass
+            image = source.convert("RGB")
+        width, height = image.size
+        if side and max(width, height) > side:
+            ratio = side / float(max(width, height))
+            image = image.resize(
+                (max(1, int(width * ratio)), max(1, int(height * ratio))),
+                PILImage.BILINEAR,
+            )
+        array = np.asarray(image).astype("int16")
+    except Exception as exc:
+        logging.warning("黑白图片分析失败: %s: %s", path, exc)
+        return result
+    if array.ndim != 3 or not array.size:
+        return result
+
+    red, green, blue = array[..., 0], array[..., 1], array[..., 2]
+    others = np.maximum
+    redish = (red >= 100) & ((red - others(green, blue)) >= 45)
+    greenish = (green >= 100) & ((green - others(red, blue)) >= 45)
+    box_mask = redish | greenish
+    chroma = array.max(axis=2) - array.min(axis=2)
+    total = int(chroma.size)
+    rest = ~box_mask
+    rest_count = int(rest.sum())
+    box_ratio = float(total - rest_count) / total if total else 1.0
+    # 红/绿面积过大 → 本身就是彩色图，直接不判黑白
+    if not rest_count or box_ratio > float(config.get("max_box_ratio") or 0.25):
+        return result
+    rest_chroma = chroma[rest]
+    gray_ratio = float((rest_chroma <= float(config.get("chroma_tolerance") or 18.0)).sum()) / rest_count
+    color_ratio = float((rest_chroma >= 8.0).sum()) / rest_count
+    strong_ratio = float((rest_chroma >= float(config.get("strong_chroma") or 40.0)).sum()) / rest_count
+    high_chroma_ratio = (
+        float((rest_chroma >= float(config.get("high_chroma") or 60.0)).sum()) / rest_count
+    )
+    mean_chroma = float(rest_chroma.mean())
+    # 成片彩色：对红/绿掩膜做若干次腐蚀。平台推理框是细线（2~4 像素宽），
+    # 腐蚀 3 次即被抹掉；红色按钮、橙色指示灯、黄色铭牌是实心块，腐蚀后仍在。
+    # 这样既能照旧忽略框线，又不会把画面里真实的彩色物体当成框线忽略掉。
+    solid = box_mask
+    for _ in range(max(0, int(float(config.get("solid_erode") or 3)))):
+        solid = (
+            solid
+            & np.roll(solid, 1, axis=0)
+            & np.roll(solid, -1, axis=0)
+            & np.roll(solid, 1, axis=1)
+            & np.roll(solid, -1, axis=1)
+        )
+    solid_ratio = float(solid.sum()) / total if total else 1.0
+    result.update(
+        gray_ratio=gray_ratio,
+        strong_ratio=strong_ratio,
+        high_chroma_ratio=high_chroma_ratio,
+        solid_ratio=solid_ratio,
+        color_ratio=color_ratio,
+        mean_chroma=mean_chroma,
+        box_ratio=box_ratio,
+    )
+    result["is_gray"] = bool(
+        gray_ratio >= float(config.get("gray_ratio") or 0.92)
+        and strong_ratio <= float(config.get("max_strong_ratio") or 0.01)
+        and high_chroma_ratio <= float(config.get("max_high_chroma_ratio") or 0.0005)
+        and solid_ratio <= float(config.get("max_solid_ratio", 0.00002))
+    )
+    return result
+# === /patch-gray-problem-image ===
+
+
+# === patch-overlay-label-font ===
+# 小目标黄框文字字号默认值；config-*.yaml 的 Annotation_Label_Font_* 可覆盖。
+# 字号 = 图宽 × (框宽 / 图宽) × SCALE，再夹到 [MIN, MAX]，小框只配小字号。
+OVERLAY_LABEL_FONT_SCALE = 0.7
+OVERLAY_LABEL_FONT_MIN = 12
+OVERLAY_LABEL_FONT_MAX = 36
+# === /patch-overlay-label-font ===
+
+
+def _overlay_normalize_mode(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    text = OVERLAY_MODE_ALIASES.get(text, text)
+    return text if text in OVERLAY_MODES else OVERLAY_MODE_DEFAULT
+
+
+def _overlay_image_size(path: Path) -> tuple[int, int]:
+    """只读文件头取尺寸，避免为算缩放把整张图完整解码两遍。"""
+    try:
+        from PIL import Image as PILImage
+
+        with PILImage.open(path) as source:
+            return source.size
+    except Exception:
+        return (0, 0)
+
+
+# === /patch-overlay-image-mode ===
+def _detail_instance_boxes(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """模型推理的逐个小目标框。
+
+    优先用 detail.json 的 targets：每个目标一条，自带 idx / name / conf / box，
+    是这批点位唯一可靠的逐目标来源。
+    只有并集外接框（outer_rect）时才回退解析 algo_log 的 `result: {...}` 行，
+    并且要求解析结果与自身大框对得上——导出日志里会混进其它点位的日志块，
+    不做校验就会把别人的框画到本图上（真实踩过的坑）。
+    """
+    if not isinstance(record, dict):
+        return []
+    boxes = _detail_target_boxes(record)
+    if boxes:
+        return boxes
+    return _overlay_assign_idx(record, _detail_log_boxes(record))
+
+
+def _detail_box_rect(box: Any) -> list[int] | None:
+    """把 box（4 点多边形 / [x1,y1,x2,y2]）统一成 [x1,y1,x2,y2]；解析不了返回 None。"""
+    if not isinstance(box, (list, tuple)) or len(box) < 2:
+        return None
+    try:
+        if all(isinstance(point, (list, tuple)) and len(point) >= 2 for point in box):
+            xs = [float(point[0]) for point in box]
+            ys = [float(point[1]) for point in box]
+        elif len(box) == 4 and all(isinstance(value, (int, float)) for value in box):
+            xs = [float(box[0]), float(box[2])]
+            ys = [float(box[1]), float(box[3])]
+        else:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return [
+        int(round(min(xs))),
+        int(round(min(ys))),
+        int(round(max(xs))),
+        int(round(max(ys))),
+    ]
+
+
+def _detail_target_boxes(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """detail.json 的 targets 逐目标框（自带 idx/name/conf/box，最可靠）。
+
+    单个 targets 可能是「正常」这类整图结论（外观类），覆盖整幅画面的黄框
+    会在绘制阶段被跳过，这里照原样返回即可。
+    """
+    targets = record.get("targets")
+    if not isinstance(targets, list):
+        return []
+    boxes: list[dict[str, Any]] = []
+    for item in targets:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        if not name or name == "outer_rect":
+            continue
+        rect = _detail_box_rect(item.get("box"))
+        if rect is None:
+            continue
+        try:
+            conf = float(item.get("conf") or 0.0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        box: dict[str, Any] = {"name": name, "conf": conf, "box": rect}
+        idx = item.get("idx")
+        if idx not in (None, ""):
+            box["idx"] = str(idx)
+        boxes.append(box)
+    return boxes
+
+
+def _detail_log_boxes(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """从 algo_log 的 `result: {...}` 行还原逐目标框（老包没有 targets 时的兜底）。
+
+    日志可能混入其它点位的日志块，所以只有当某条 result 的框与自身「推理结果
+    大框」对得上时才采用；对不上就一条都不画，宁缺毋滥。
+    """
+    log = record.get("algo_log")
+    if not isinstance(log, str) or "result: {" not in log:
+        return []
+    import ast
+
+    outer = _detail_outer_rect(record)
+    fallback: list[dict[str, Any]] = []
+    for line in log.splitlines():
+        text = line.strip()
+        if not text.startswith("result: ") or "{" not in text:
+            continue
+        try:
+            raw = ast.literal_eval(text[len("result: "):])
+        except (ValueError, SyntaxError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        boxes: list[dict[str, Any]] = []
+        for item in raw.values():
+            if not isinstance(item, dict) or "box" not in item:
+                continue
+            rect = _detail_box_rect(item.get("box"))
+            if rect is None:
+                continue
+            try:
+                boxes.append({
+                    "name": str(item.get("cls_name") or ""),
+                    "conf": float(item.get("conf") or 0.0),
+                    "box": rect,
+                })
+            except (TypeError, ValueError):
+                continue
+        if not boxes:
+            continue
+        if outer is None:
+            # 没有并集框可校验：沿用旧行为，取第一条能解析的 result
+            if not fallback:
+                fallback = boxes
+            continue
+        if _detail_boxes_match_outer(boxes, outer):
+            return boxes
+    return fallback if outer is None else []
+
+
+def _detail_boxes_match_outer(
+    boxes: list[dict[str, Any]],
+    outer: tuple[float, float, float, float],
+) -> bool:
+    """逐目标框是否大体落在自身推理大框内（一半以上的框有交集即算对上）。"""
+    ox1, oy1, ox2, oy2 = outer
+    hit = 0
+    for item in boxes:
+        x1, y1, x2, y2 = item["box"]
+        ix = max(0.0, min(float(x2), ox2) - max(float(x1), ox1))
+        iy = max(0.0, min(float(y2), oy2) - max(float(y1), oy1))
+        area = max(1.0, float((x2 - x1) * (y2 - y1)))
+        if (ix * iy) / area >= 0.2:
+            hit += 1
+    return hit >= max(1, int(len(boxes) * 0.5 + 0.5))
+
+
+def _overlay_assign_idx(record: dict[str, Any], boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """给每个小框配上 detail.json 自带的 result_items[].idx。
+
+    序号取自 detail.json，不是渲染时的自增计数：同一张图里 `result:` 的键是
+    检测槽位（类别被过滤后可能 0/1/5/6 跳号），而 result_items[].idx 才是
+    平台展示的目标序号（1/2/3/4）。result_items 可能含「识别为空」占位项
+    （无 box），所以优先按 conf 精确匹配，匹配不到再按非空项顺序兜底。
+    """
+    items = record.get("result_items") if isinstance(record, dict) else None
+    candidates: list[Any] = []
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict) or item.get("empty") is True:
+                continue
+            candidates.append(item)
+
+    used: set[int] = set()
+    for order, box in enumerate(boxes, 1):
+        slot_hit = -1
+        for slot, item in enumerate(candidates):
+            if slot in used:
+                continue
+            try:
+                if abs(float(item.get("conf")) - float(box.get("conf"))) < 1e-9:
+                    slot_hit = slot
+                    break
+            except (TypeError, ValueError):
+                continue
+        if slot_hit < 0:
+            for slot in range(len(candidates)):
+                if slot not in used:
+                    slot_hit = slot
+                    break
+        if slot_hit < 0:
+            box["idx"] = str(order)
+            continue
+        used.add(slot_hit)
+        idx = candidates[slot_hit].get("idx")
+        box["idx"] = str(idx) if idx not in (None, "") else str(order)
+    return boxes
+
+
+def _detail_outer_rect(record: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    """推理结果大框：results[*].pos[*].areas 的并集外接矩形。"""
+    if not isinstance(record, dict):
+        return None
+    return _detail_first_rect(_detail_result_polygons(record))
+
+
+def _overlay_dashed_line(draw: Any, start: tuple[int, int], end: tuple[int, int],
+                         color: tuple[int, int, int], width: int,
+                         dash: int = 14, gap: int = 9) -> None:
+    import math
+
+    x1, y1 = start
+    x2, y2 = end
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length < 1:
+        return
+    dx, dy = (x2 - x1) / length, (y2 - y1) / length
+    offset = 0.0
+    while offset < length:
+        stop = min(offset + dash, length)
+        draw.line(
+            [(x1 + dx * offset, y1 + dy * offset), (x1 + dx * stop, y1 + dy * stop)],
+            fill=color,
+            width=width,
+        )
+        offset = stop + gap
+
+
+def render_overlay_image(
+    base_path: Path,
+    record: dict[str, Any] | None,
+    algo_type: str,
+    mode: str = "overlay",
+    scale: float = 1.0,
+    max_width: int = 0,
+    label_font_scale: float = 0.0,
+    label_font_min: int = 0,
+    label_font_max: int = 0,
+) -> bytes:
+    """按模式把识别框画到底图上，返回 JPEG 字节。
+
+    mode=default：底图是 image_result 平台渲染图，先放大 scale 倍，只画黄色小框；
+    mode=overlay：底图是 detail 原图，画小框/大框/标定框三层；
+    record 为空时只返回（可能已放大的）底图。
+    """
+    import io as _io
+
+    from PIL import Image as PILImage, ImageDraw, ImageFont
+
+    mode = _overlay_normalize_mode(mode)
+    with PILImage.open(base_path) as source:
+        image = source.convert("RGB")
+    source_width, source_height = image.size
+    factor = float(scale) if mode == "default" else 1.0
+    if factor <= 0:
+        factor = 1.0
+    if max_width and source_width and source_width * factor > max_width:
+        factor = max_width / source_width
+    if abs(factor - 1.0) > 1e-6 and source_width and source_height:
+        image = image.resize(
+            (
+                max(1, int(round(source_width * factor))),
+                max(1, int(round(source_height * factor))),
+            ),
+            PILImage.LANCZOS,
+        )
+    width, height = image.size
+    factor = width / source_width if source_width else 1.0
+    draw = ImageDraw.Draw(image, "RGBA")
+
+    if isinstance(record, dict):
+        polygon = _detail_raw_points(record, algo_type)
+        if polygon and mode == "overlay":
+            points = [
+                (int(round(point[0] * factor)), int(round(point[1] * factor)))
+                for point in polygon
+                if len(point) >= 2
+            ]
+            for index in range(len(points)):
+                _overlay_dashed_line(
+                    draw, points[index], points[(index + 1) % len(points)],
+                    OVERLAY_CALIB_COLOR, OVERLAY_CALIB_WIDTH,
+                )
+
+        outer = _detail_outer_rect(record)
+        if outer and mode == "overlay":
+            x1 = max(1, int(round(outer[0] * factor)))
+            y1 = max(1, int(round(outer[1] * factor)))
+            x2 = min(width - 2, int(round(outer[2] * factor)))
+            y2 = min(height - 2, int(round(outer[3] * factor)))
+            if x2 > x1 and y2 > y1:
+                draw.rectangle([x1, y1, x2, y2], outline=OVERLAY_OUTER_COLOR,
+                               width=OVERLAY_OUTER_WIDTH)
+
+        boxes = _detail_instance_boxes(record)
+        if boxes:
+            # === patch-overlay-label-font ===
+            # 字号 = 图宽 × (框宽/图宽) × 系数，再夹到 [min, max]：小框只配小字号。
+            label_scale = float(label_font_scale or OVERLAY_LABEL_FONT_SCALE)
+            label_min = int(label_font_min or OVERLAY_LABEL_FONT_MIN)
+            label_max = int(label_font_max or OVERLAY_LABEL_FONT_MAX)
+            font_pool: dict[int, tuple[Any, bool]] = {}
+
+            def _label_font(box_width: float) -> tuple[Any, int, bool]:
+                ratio = (box_width / width) if width else 0.0
+                size = int(round(width * ratio * label_scale))
+                size = max(label_min, min(label_max, size))
+                cached = font_pool.get(size)
+                if cached is not None:
+                    return cached[0], size, cached[1]
+                loaded = None
+                for candidate in OVERLAY_FONT_CANDIDATES:
+                    try:
+                        loaded = ImageFont.truetype(candidate, size)
+                        break
+                    except (OSError, ValueError):
+                        continue
+                has_cjk = loaded is not None
+                if loaded is None:
+                    loaded = ImageFont.load_default()
+                font_pool[size] = (loaded, has_cjk)
+                return loaded, size, has_cjk
+            # === /patch-overlay-label-font ===
+            for index, item in enumerate(boxes, 1):
+                bx1, by1, bx2, by2 = item["box"]
+                x1 = max(0, int(round(bx1 * factor)))
+                y1 = max(0, int(round(by1 * factor)))
+                x2 = min(width - 1, int(round(bx2 * factor)))
+                y2 = min(height - 1, int(round(by2 * factor)))
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                # 「正常」这类整图结论框不画：黄框盖满整幅画面反而挡住标注
+                if (x2 - x1) * (y2 - y1) >= 0.9 * width * height:
+                    continue
+                draw.rectangle([x1, y1, x2, y2], outline=OVERLAY_SMALL_COLOR,
+                               width=OVERLAY_SMALL_WIDTH)
+                # === patch-overlay-label-font ===
+                font, font_size, cjk_ready = _label_font(float(x2 - x1))
+                tag = f'{item["name"]} {item["conf"]:.3f}' if cjk_ready else f'{item["conf"]:.3f}'
+                number = item.get("idx") or str(index)
+                text = f"{number}:{tag}"
+                text_width = draw.textlength(text, font=font)
+                # 锚在框体右上角向右展开；右边不够时改为右对齐（向左展开）
+                text_x = x2 + 4
+                text_y = y1 - 2
+                anchor = "lb"
+                if text_x + text_width > width - 2:
+                    text_x = x2 - 2
+                    anchor = "rb"
+                if text_y - font_size < 1:
+                    # 上方空间不足 → 贴框内上沿
+                    text_y = y1 + 2
+                    anchor = "lt" if anchor == "lb" else "rt"
+                draw.text(
+                    (text_x, max(0, text_y)),
+                    text,
+                    font=font,
+                    fill=OVERLAY_SMALL_COLOR,
+                    anchor=anchor,
+                    stroke_width=max(1, min(3, font_size // 12)),
+                    stroke_fill=(0, 0, 0),
+                )
+                # === /patch-overlay-label-font ===
+
+    buffer = _io.BytesIO()
+    image.save(buffer, format="JPEG", quality=92, subsampling=0)
+    return buffer.getvalue()
 
 
 def _detail_result_polygons(record: dict[str, Any]) -> list[Any]:
@@ -1118,6 +1785,12 @@ HTML_PAGE = r"""<!doctype html>
       border-bottom: 1px solid var(--line);
       background: #141c24;
     }
+    /* display:flex 会盖掉 UA 的 [hidden]{display:none}，显式补回，避免该隐藏时仍占位 */
+    .detail-iou-container[hidden] { display: none; }
+    /* 问题图片未选三状态：容器描一圈黄色薄边；选定原因后移除 */
+    .detail-iou-container.abnormal-pending {
+      box-shadow: inset 0 0 0 1px #f2bf67;
+    }
     .detail-iou-badge {
       min-height: 24px;
       height: 24px;
@@ -1160,7 +1833,8 @@ HTML_PAGE = r"""<!doctype html>
     }
     .abnormal-group {
       display: flex;
-      flex-wrap: nowrap;
+      /* 四个原因按钮排两行两列：右栏偏窄时也不会被挤成「偏…模…」 */
+      flex-wrap: wrap;
       gap: 4px;
       padding: 4px 6px;
       min-height: 30px;
@@ -1170,7 +1844,7 @@ HTML_PAGE = r"""<!doctype html>
       justify-content: center;
     }
     .abnormal-btn {
-      flex: 1 1 0;
+      flex: 0 0 calc(50% - 2px);
       min-width: 0;
       padding: 0;
       height: 22px;
@@ -1559,6 +2233,7 @@ HTML_PAGE = r"""<!doctype html>
                 <button class="abnormal-btn" data-type="偏移">偏移</button>
                 <button class="abnormal-btn" data-type="模糊">模糊</button>
                 <button class="abnormal-btn" data-type="遮掩">遮掩</button>
+                <button class="abnormal-btn" data-type="失误">失误</button>
             </div>
             <div id="detailIouWarn" class="detail-iou-warn" hidden></div>
         </div>
@@ -1572,7 +2247,7 @@ HTML_PAGE = r"""<!doctype html>
       <button id="wrongMarkedButton" title="跳到当前类别已标注为错的图片" hidden>跳到标注为错:0/0</button>
       <button id="problemMarkedButton" title="跳到当前类别已标注为问题图片的点位" hidden>跳到问题图片:0/0</button>
       <button id="sameRecognitionUnmarkedButton" title="跳到当前识别结果类别最左侧图片" hidden>分析类别跳转</button>
-      <button id="abnormalJumpButton" title="跳到「问题图片」且未选三状态的点位" hidden>异常点位跳转</button>
+      <button id="abnormalJumpButton" title="跳到「问题图片」且未选原因的点位" hidden>异常点位跳转</button>
       <button id="sameRecognitionMarkButton" title="批量标注当前识别结果类别中未确认的点位" hidden>批量标注</button>
       <select id="sameRecognitionMarkSelect" aria-label="批量标注结果" hidden>
         <option value="1">对</option>
@@ -1626,23 +2301,91 @@ HTML_PAGE = r"""<!doctype html>
       currentCalibKey: "",
       boxDrag: null,
       drawCalibByDefault: false,
+      // === patch-annotation-overlay ===
+      overlayEnabled: false,
+      overlayReady: true,
+      // patch-overlay-image-mode: 主图模式 default/overlay/plain（初值来自 state）
+      imageMode: "overlay",
+      // patch-overlay-mode-persist: 用户点过切换后，本次任务内保持选择
+      imageModeUserSet: false,
+      // patch-overlay-image-mode-coord: 显示像素 / 标定坐标像素（default 模式可能 >1）
+      imageCoordScale: 1,
+      overlayDone: 0,
+      overlayTotal: 0,
+      overlayPolling: null,
+      // === /patch-annotation-overlay ===
       // === device-point-name-xlsx ===
       // 仅含 detail_*.zip 的包才启用“点位编码/图片名”回退显示。
       detailPointNameFallback: false,
       deviceConfig: null,
       // === /device-point-name-xlsx ===
       abnormalHotkey: ".",
-      abnormalHotkeys: {offset: "z", blur: "x", occlusion: "c", clear: " "}
+      abnormalHotkeys: {offset: "z", blur: "x", occlusion: "c", mistake: "v", clear: " "}
     };
 
     const $ = (id) => document.getElementById(id);
+
+    // === patch-annotation-overlay ===
+    // 含 detail_*.zip 的包：识别框未渲染完时用全屏遮罩挡住所有标注操作。
+    function ensureOverlayMask() {
+      let mask = $("overlayMask");
+      if (mask) return mask;
+      mask = document.createElement("div");
+      mask.id = "overlayMask";
+      mask.style.cssText = [
+        "position:fixed", "inset:0", "z-index:9999", "display:none",
+        "flex-direction:column", "align-items:center", "justify-content:center",
+        "gap:14px", "background:rgba(0,0,0,.62)", "color:#fff", "font-size:15px"
+      ].join(";");
+      mask.innerHTML = [
+        '<div style="width:34px;height:34px;border:3px solid rgba(255,255,255,.28);',
+        'border-top-color:#ffd60a;border-radius:50%;animation:overlaySpin 1s linear infinite"></div>',
+        '<div id="overlayMaskText">正在渲染识别框...</div>',
+        '<style>@keyframes overlaySpin{to{transform:rotate(360deg)}}</style>'
+      ].join("");
+      document.body.appendChild(mask);
+      return mask;
+    }
+
+    function syncOverlayMask() {
+      const mask = ensureOverlayMask();
+      const waiting = app.overlayEnabled === true && app.overlayReady !== true;
+      mask.style.display = waiting ? "flex" : "none";
+      if (!waiting) return;
+      const text = $("overlayMaskText");
+      if (text) {
+        text.textContent = app.overlayTotal > 0
+          ? `正在渲染识别框 ${app.overlayDone}/${app.overlayTotal}...`
+          : "正在渲染识别框...";
+      }
+      if (!app.overlayPolling) {
+        app.overlayPolling = setInterval(async () => {
+          try {
+            const response = await fetch("/api/state");
+            const state = await response.json();
+            app.overlayReady = state.overlayReady === true;
+            app.overlayDone = Number(state.overlayDone || 0);
+            app.overlayTotal = Number(state.overlayTotal || 0);
+          } catch (error) {
+            return;
+          }
+          syncOverlayMask();
+          if (app.overlayReady) {
+            clearInterval(app.overlayPolling);
+            app.overlayPolling = null;
+            if (currentCategory()) render();
+          }
+        }, 800);
+      }
+    }
+    // === /patch-annotation-overlay ===
     const currentCategory = () => app.categories[app.categoryIndex];
     const currentItem = () => currentCategory()?.images[app.imageIndex];
     const hotkeyMatches = (event, action) => app.webHotkeys[action] && event.key === app.webHotkeys[action];
 
     // === patch-abnormal-type-hotkeys ===
-    // 偏移/模糊/遮掩：authority.yaml 可配（默认 z/x/c）；空格清空当前点位状态
-    const ABNORMAL_TYPE_BY_KEY = {offset: "偏移", blur: "模糊", occlusion: "遮掩"};
+    // 偏移/模糊/遮掩/失误：authority.yaml 可配（默认 z/x/c/v）；空格清空当前点位状态
+    const ABNORMAL_TYPE_BY_KEY = {offset: "偏移", blur: "模糊", occlusion: "遮掩", mistake: "失误"};
     function normalizeHotkeyKey(value) {
       const text = String(value ?? "");
       if (text === "Spacebar") return " ";
@@ -1909,6 +2652,23 @@ HTML_PAGE = r"""<!doctype html>
       }
       app.drawCalibByDefault = state.drawCalibByDefault === true;
       app.detailPointNameFallback = state.detailPointNameFallback === true;
+      // 无 detail_*.zip（不含 orig_images）的包：右侧不显示 map@50 与标定入口
+      app.detailAvailable = state.detailAvailable === true;
+      app.detailRawAvailable = state.detailRawAvailable === true;
+      // === patch-annotation-overlay ===
+      app.overlayEnabled = state.overlayEnabled === true;
+      app.overlayReady = state.overlayReady !== false;
+      app.overlayDone = Number(state.overlayDone || 0);
+      app.overlayTotal = Number(state.overlayTotal || 0);
+      // patch-overlay-image-mode: 主图模式由 config 的 Annotation_Image_Mode 决定
+      // patch-overlay-mode-persist: 用户点过切换后，本次任务内保持选择，
+      // 不被每次 state 刷新（判定/跳点位）打回 config 默认值。
+      if (!app.imageModeUserSet) {
+        app.imageMode = String(state.imageMode || "overlay");
+      }
+      app.imageZoom = Number(state.imageZoom || 1);
+      syncOverlayMask();
+      // === /patch-annotation-overlay ===
       app.deviceConfig = state.deviceConfig && typeof state.deviceConfig === "object" ? state.deviceConfig : null;
       refreshDeviceConfigRow();
       app.abnormalHotkey = String(state.abnormalHotkey || ".");
@@ -1917,6 +2677,7 @@ HTML_PAGE = r"""<!doctype html>
         offset: String(abnormalHotkeys.offset ?? "z"),
         blur: String(abnormalHotkeys.blur ?? "x"),
         occlusion: String(abnormalHotkeys.occlusion ?? "c"),
+        mistake: String(abnormalHotkeys.mistake ?? "v"),
         clear: abnormalHotkeys.clear === undefined ? " " : String(abnormalHotkeys.clear),
       };
       app.defaultWrongKeywords = Array.isArray(state.defaultWrongKeywords) ? state.defaultWrongKeywords : [];
@@ -2022,6 +2783,24 @@ HTML_PAGE = r"""<!doctype html>
       select.value = String(app.categoryIndex);
     }
 
+    // === patch-overlay-image-mode ===
+    // 主图模式轮换：default（平台图+放大+黄框）→ overlay（原图+三层框）→ plain（无框）
+    // === patch-overlay-image-mode-coord ===
+    // 主图可能是放大后的版本（default 模式），标定/推理的坐标空间仍是原图尺寸。
+    // natW/natH 返回坐标空间宽高：显示像素 / imageCoordScale。
+    function natW(image) { return image["naturalWidth"] / (Number(app.imageCoordScale) || 1); }
+    function natH(image) { return image["naturalHeight"] / (Number(app.imageCoordScale) || 1); }
+    // === /patch-overlay-image-mode-coord ===
+    const OVERLAY_MODE_CYCLE = ["default", "overlay", "plain"];
+    const OVERLAY_MODE_TEXT = {
+      default: "主图：平台+黄框",
+      overlay: "主图：原图三框",
+      plain: "主图：平台图",
+    };
+    function overlayModeLabel(mode) {
+      return OVERLAY_MODE_TEXT[mode] || OVERLAY_MODE_TEXT.default;
+    }
+    // === /patch-overlay-image-mode ===
     function render() {
       const category = currentCategory();
       const item = currentItem();
@@ -2114,10 +2893,12 @@ HTML_PAGE = r"""<!doctype html>
       $("labels").innerHTML = `
         <span class="label current">${escapeHtml(statusText(app.draftStatus))}</span>
         <span class="label status-${item.auditStatus}">已确认: ${escapeHtml(statusText(item.auditStatus))}</span>
+        ${item.abnormal_type ? `<span class="label status-3">原因: ${escapeHtml(item.abnormal_type)}</span>` : ""}
       `;
       // 先确定标定框开关状态（含 drawCalibByDefault 默认值），再据此决定图片地址，
       // 否则切换点位时用的是上一张的旧状态，导致默认标定图不生效。
       renderDetailIou(item);
+      warnUnprocessedAbnormal(item);
       const image = $("mainImage");
       const useInfer = item.inferred === true;
       let baseSrc = useInfer
@@ -2125,14 +2906,44 @@ HTML_PAGE = r"""<!doctype html>
         : `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
       
       const btn = $("toggleCalibButton");
-      if (btn && !btn.hidden && btn.dataset.mode === "calib") {
+      // === patch-overlay-calib-conflict ===
+      // overlay 包：三框图本身已含蓝虚线标定框，所以「标定模式」也走 overlay，
+      // 否则 config 的 Draw_a_calibration_box_in_OpenCV=true 会让黄框整页消失。
+      const overlayUrl = `/api/overlay_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      const overlayOn = app.overlayEnabled === true && app.overlayReady === true;
+      // patch-overlay-image-mode-coord: default 模式底图被放大，标定坐标按比例换算
+      app.imageCoordScale = app.imageMode === "default"
+        ? Number(item.imageCoordScale || 1) || 1
+        : 1;
+      if (!overlayOn && btn && !btn.hidden && btn.dataset.mode === "calib") {
          baseSrc = `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
       }
+      // === /patch-overlay-calib-conflict ===
+      // === patch-annotation-overlay ===
+      // 含 detail_*.zip 的包：主图恒为服务端预渲染的三框图（小框/大框/标定框）。
+      // patch-overlay-calib-conflict: 标定模式不再抢走主图；overlayPlain 为 true
+      // 时（按钮「隐藏识别框」）取同一底图的无框版本。
+      if (overlayOn) {
+         baseSrc = `${overlayUrl}?mode=${encodeURIComponent(app.imageMode || "default")}`;
+      }
+      // === /patch-annotation-overlay ===
+      // 三框图取图失败（缓存缺图 / 包内无原图）时回退平台渲染图，
+      // 否则标注页会出现一张空白主图，用户无法继续标注。
+      image.onerror = () => {
+        const current = image.dataset.baseSrc || "";
+        if (current.indexOf("/api/overlay_image/") === 0) {
+          const fallback = `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+          image.dataset.baseSrc = fallback;
+          image.src = `${fallback}?t=${Date.now()}`;
+        }
+      };
+      // === /patch-annotation-overlay ===
       // 同一张图重复 render（标注后刷新状态等）不再重设 src：
       // 否则浏览器会取消上一个还没下载完的请求，服务端写 socket 时报 WinError 10053。
+      // patch-overlay-calib-conflict: baseSrc 可能带 ?plain=1，时间戳要兼容 query。
       if (image.dataset.baseSrc !== baseSrc) {
          image.dataset.baseSrc = baseSrc;
-         image.src = `${baseSrc}?t=${Date.now()}`;
+         image.src = `${baseSrc}${baseSrc.indexOf("?") >= 0 ? "&" : "?"}t=${Date.now()}`;
       }
       image.alt = pointDisplayName(item);
       image.hidden = false;
@@ -2180,51 +2991,90 @@ HTML_PAGE = r"""<!doctype html>
     }
 
     /* === patch-detail-iou === */
+    // 「问题图片」但未选偏移/模糊/遮掩：需要黄边提示 + 一次性 WARN 提示
+    function abnormalPending(item) {
+      return !!item && statusValue(item.auditStatus) === 3 && !item.abnormal_type;
+    }
+
     function renderDetailIou(item) {
       const container = $("detailIouContainer");
       const badge = $("detailIouBadge");
       const btn = $("toggleCalibButton");
       const warn = $("detailIouWarn");
       if (!container) return;
-      
-      if (!item || typeof item.detail_iou !== "number") {
+
+      // 三状态与 detail_iou 无关：只有带 detail 的包才算得出重合度，
+      // 但任何包都要能点击并回显已绑定的原因，否则切图后看不出是否已标注。
+      if (!item) {
         container.hidden = true;
+        container.classList.remove("abnormal-pending");
         if (btn) btn.hidden = true;
         return;
       }
       container.hidden = false;
-      
-      const percent = (item.detail_iou * 100).toFixed(1);
-      const hit = item.detail_iou_hit === true;
-      badge.textContent = `map@50: ${percent}%`;
-      badge.classList.toggle("hit", hit);
-      badge.classList.toggle("miss", !hit);
-      
-      // drawCalibByDefault=true 时无论该点位有无标定点，都保留“恢复原图/绘制标定框”入口
-      if (item.has_calib || app.drawCalibByDefault) {
+      container.classList.toggle("abnormal-pending", abnormalPending(item));
+
+      // 没有 detail_*.zip（也就没有 orig_images）的原初压缩包：右上这块区域没有任何信息，
+      // 直接隐藏，不再留一个「—」占位和「恢复原图」按钮。
+      const detailAvailable = app.detailAvailable === true;
+      const rawAvailable = app.detailRawAvailable === true;
+
+      if (badge) {
+        if (!detailAvailable) {
+          badge.hidden = true;
+          badge.textContent = "";
+          badge.classList.remove("hit", "miss");
+        } else {
+          badge.hidden = false;
+          if (typeof item.detail_iou === "number") {
+            const percent = (item.detail_iou * 100).toFixed(1);
+            const hit = item.detail_iou_hit === true;
+            badge.textContent = `map@50: ${percent}%`;
+            badge.classList.toggle("hit", hit);
+            badge.classList.toggle("miss", !hit);
+          } else {
+            // 有 detail 包但该点位无记录：保留占位，不显示虚假重合度
+            badge.textContent = "—";
+            badge.classList.remove("hit", "miss");
+          }
+        }
+      }
+
+      // drawCalibByDefault=true 时无论该点位有无标定点，都保留“恢复原图/绘制标定框”入口；
+      // 但没带 orig_images 的包没有原图可切，入口一并隐藏。
+      const overlayBtn = app.overlayEnabled === true && app.overlayReady === true;
+      if (btn && rawAvailable && (item.has_calib || app.drawCalibByDefault || overlayBtn)) {
         btn.hidden = false;
         const vk = `${currentCategory()?.algoType}/${item.imageName}`;
         if (btn.dataset.vk !== vk) {
           btn.dataset.vk = vk;
-          btn.dataset.mode = app.drawCalibByDefault ? "calib" : "raw";
-          btn.textContent = app.drawCalibByDefault ? "恢复原图" : "绘制标定框";
+          // patch-overlay-calib-conflict: overlay 包里三框图已含标定框，
+          // 这个按钮降级为「识别框开关」，不再切 calib_image。
+          if (app.overlayEnabled === true && app.overlayReady === true) {
+            btn.dataset.mode = "overlay";
+            btn.textContent = overlayModeLabel(app.imageMode);
+          } else {
+            btn.dataset.mode = app.drawCalibByDefault ? "calib" : "raw";
+            btn.textContent = app.drawCalibByDefault ? "恢复原图" : "绘制标定框";
+          }
         }
-      } else {
+      } else if (btn) {
         btn.hidden = true;
       }
-      
+
       const abnormalGroup = $("abnormalGroup");
       if (abnormalGroup) {
         // 三种原因常驻可点：未标注时点击即判定为「问题图片」并自动跳转下一个
         abnormalGroup.hidden = false;
-        const abnormalBtns = abnormalGroup.querySelectorAll(".abnormal-btn");
-        abnormalBtns.forEach(btn => {
-          btn.classList.toggle("active", btn.dataset.type === item.abnormal_type);
+        const current = String(item.abnormal_type || "");
+        abnormalGroup.querySelectorAll(".abnormal-btn").forEach(btn => {
+          btn.classList.toggle("active", btn.dataset.type === current);
           const hint = hotkeyHintForType(btn.dataset.type);
           if (hint) btn.title = `快捷键 ${hint}`;
         });
       }
 
+      if (!warn) return;
       if (item.detail_warn_no_res) {
         warn.hidden = false;
         warn.textContent = "[WARN:未检测推理框！]";
@@ -2235,7 +3085,29 @@ HTML_PAGE = r"""<!doctype html>
         warn.hidden = true;
       }
     }
-    
+
+    // 「问题图片」未选三状态：进入该点位时提示一次（无倒计时、不阻断跳转）
+    let lastAbnormalWarnKey = "";
+    // 「异常点位跳转」本身就是逐张巡查这些点位，跳过去时不再弹这条提示（黄边照旧提示）
+    let suppressAbnormalWarnUntil = 0;
+    function warnUnprocessedAbnormal(item) {
+      const category = currentCategory();
+      if (!category || !item) return;
+      const key = `${category.algoType}/${item.imageName}`;
+      if (!abnormalPending(item)) {
+        if (lastAbnormalWarnKey === key) lastAbnormalWarnKey = "";
+        return;
+      }
+      if (Date.now() < suppressAbnormalWarnUntil) {
+        suppressAbnormalWarnUntil = 0;
+        lastAbnormalWarnKey = key; // 本张已提示过语义上等同处理，切走再回来才重新提示
+        return;
+      }
+      if (lastAbnormalWarnKey === key) return; // 同一张图只提示一次，渲染多次不重复弹
+      lastAbnormalWarnKey = key;
+      showNotice("[WARN:存在异常点位]", false, {tone: "warn"});
+    }
+
     async function applyAbnormalState(newType, options) {
       const category = currentCategory();
       const item = currentItem();
@@ -2354,6 +3226,8 @@ HTML_PAGE = r"""<!doctype html>
     $("abnormalJumpButton").addEventListener("click", () => {
       const target = findNextAbnormal();
       if (target) {
+        // 逐张巡查异常点位时静默切换，不弹「[WARN:存在异常点位]」
+        suppressAbnormalWarnUntil = Date.now() + 3000;
         goTo(target.cIdx, target.iIdx).catch(e => showNotice(e.message, true));
       } else {
         showNotice("当前类别已无未处理的异常点位");
@@ -2367,6 +3241,27 @@ HTML_PAGE = r"""<!doctype html>
       const item = currentItem();
       if (!category || !item) return;
 
+      // === patch-overlay-calib-conflict ===
+      // overlay 包：按钮在「三框图 ↔ 同底图无框图」之间切，不碰 calib_image。
+      if (btn.dataset.mode === "overlay") {
+        const at = OVERLAY_MODE_CYCLE.indexOf(app.imageMode);
+        app.imageMode = OVERLAY_MODE_CYCLE[(at + 1) % OVERLAY_MODE_CYCLE.length];
+        // patch-overlay-mode-persist
+        app.imageModeUserSet = true;
+        btn.textContent = overlayModeLabel(app.imageMode);
+        const base = `/api/overlay_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+        const next = `${base}?mode=${encodeURIComponent(app.imageMode)}`;
+        image.dataset.baseSrc = next;
+        image.src = `${next}&t=${Date.now()}`;
+        // patch-overlay-image-mode-coord: 只有 default 模式底图被放大
+        app.imageCoordScale = app.imageMode === "default"
+          ? Number(item.imageCoordScale || 1) || 1
+          : 1;
+        renderPointOverlays();
+        renderBoxOverlays();
+        return;
+      }
+      // === /patch-overlay-calib-conflict ===
       // 始终按原始字段拼接，避免从 image.src 里反解中文名导致二次编码。
       const nextBase = btn.dataset.mode === "raw"
         ? `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`
@@ -2408,7 +3303,9 @@ HTML_PAGE = r"""<!doctype html>
       if (!item || item.inferred !== true || !Array.isArray(item.bbox) || item.bbox.length !== 4) {
         return { zoom: app.defaultZoom, tx: 0, ty: 0 };
       }
-      const [x1, y1, x2, y2] = item.bbox.map(Number);
+      // patch-overlay-image-mode-coord: bbox 与坐标空间一致，主图放大后要乘比例
+      const cs = Number(app.imageCoordScale) || 1;
+      const [x1, y1, x2, y2] = item.bbox.map(v => Number(v) * cs);
       const bw = Math.max(1, (x2 - x1) * containScale);
       const bh = Math.max(1, (y2 - y1) * containScale);
       let ratio = Number(app.inferenceFocusRatio || 0.75);
@@ -2652,6 +3549,8 @@ HTML_PAGE = r"""<!doctype html>
     async function saveCurrent(advance = false, auditStatus = app.draftStatus) {
       const category = currentCategory();
       if (!category || app.saving) return;
+      const itemBefore = currentItem();
+      const hadAbnormal = !!itemBefore?.abnormal_type;
       app.saving = true;
       app.draftStatus = auditStatus;
       // === patch-abnormal-scope-only-problem ===
@@ -2677,7 +3576,12 @@ HTML_PAGE = r"""<!doctype html>
         if (!response.ok) throw new Error(result.error || "保存失败");
         app.saving = false;
         applyState(result);
-        if (!advance) showNotice("当前点位已保存");
+        if (auditStatus === 3 && !hadAbnormal) {
+          // 判定为「问题图片」但还没选偏移/模糊/遮掩：提示一次，不阻断跳转
+          showNotice("[WARN:存在异常点位]", false, {tone: "warn"});
+        } else if (!advance) {
+          showNotice("当前点位已保存");
+        }
       } catch (error) {
         app.saving = false;
         render();
@@ -3059,6 +3963,10 @@ HTML_PAGE = r"""<!doctype html>
     let abnormalKeySequence = -1;
 
     document.addEventListener("keydown", event => {
+      // === patch-annotation-overlay ===
+      // 识别框未渲染完：标注快捷键一律不响应
+      if (app.overlayEnabled === true && app.overlayReady !== true) return;
+      // === /patch-annotation-overlay ===
       const tagName = event.target?.tagName;
       if (tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA" || app.saving) return;
 
@@ -3092,7 +4000,7 @@ HTML_PAGE = r"""<!doctype html>
         const diff = now - lastAbnormalKeyTime;
         lastAbnormalKeyTime = now;
 
-        const types = ["偏移", "模糊", "遮掩"];
+        const types = ["偏移", "模糊", "遮掩", "失误"];
         const currentType = item.abnormal_type || "";
         let currentSeq = types.indexOf(currentType);
         
@@ -3103,7 +4011,7 @@ HTML_PAGE = r"""<!doctype html>
           if (currentSeq === -1) {
              targetType = types[0]; // 无状态时首次按下给偏移
           } else {
-             targetType = types[(currentSeq + 1) % 3]; // 循环切换
+             targetType = types[(currentSeq + 1) % types.length]; // 循环切换
           }
         }
         
@@ -3372,9 +4280,9 @@ HTML_PAGE = r"""<!doctype html>
         renderCalibrationBoxes();
     });
     function imageContentRect(img) {
-        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
         const rect = img.getBoundingClientRect();
-        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const naturalRatio = natW(img) / natH(img);
         const rectRatio = rect.width / rect.height;
         let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
         if (naturalRatio > rectRatio) {
@@ -3399,8 +4307,8 @@ HTML_PAGE = r"""<!doctype html>
             el.className = "point-overlay";
             const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
             el.textContent = String(value);
-            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
-            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
             container.appendChild(el);
         });
     }
@@ -3415,10 +4323,10 @@ HTML_PAGE = r"""<!doctype html>
         app.calibrationBoxes.forEach(b => {
             const el = document.createElement("div");
             el.className = "box-overlay";
-            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
-            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
-            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
-            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
             el.style.left = x1 + "px";
             el.style.top = y1 + "px";
             el.style.width = (x2 - x1) + "px";
@@ -3433,8 +4341,8 @@ HTML_PAGE = r"""<!doctype html>
             if (!app.boxCalibrateMode || event.button !== 0) return;
             const r = imageContentRect(img);
             if (!r) return;
-            const sx = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
-            const sy = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+            const sx = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+            const sy = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
             app.boxDrag = { sx, sy, clientX: event.clientX, clientY: event.clientY, startX: event.clientX, startY: event.clientY };
             if (boxCalibrateTimeout) {
                 clearTimeout(boxCalibrateTimeout);
@@ -3467,12 +4375,12 @@ HTML_PAGE = r"""<!doctype html>
             if (!app.boxDrag) return;
             const r = imageContentRect(img);
             if (r) {
-                const ex = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
-                const ey = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+                const ex = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+                const ey = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
                 const x1 = Math.round(Math.max(0, Math.min(app.boxDrag.sx, ex)));
                 const y1 = Math.round(Math.max(0, Math.min(app.boxDrag.sy, ey)));
-                const x2 = Math.round(Math.min(img.naturalWidth, Math.max(app.boxDrag.sx, ex)));
-                const y2 = Math.round(Math.min(img.naturalHeight, Math.max(app.boxDrag.sy, ey)));
+                const x2 = Math.round(Math.min(natW(img), Math.max(app.boxDrag.sx, ex)));
+                const y2 = Math.round(Math.min(natH(img), Math.max(app.boxDrag.sy, ey)));
                 if (x2 - x1 >= 2 && y2 - y1 >= 2) {
                     if (app.calibrationBoxes) {
                         app.calibrationBoxes.length = 0; // 全局唯一，替换旧框
@@ -3489,9 +4397,9 @@ HTML_PAGE = r"""<!doctype html>
     })();
 
     function imageContentRect(img) {
-        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
         const rect = img.getBoundingClientRect();
-        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const naturalRatio = natW(img) / natH(img);
         const rectRatio = rect.width / rect.height;
         let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
         if (naturalRatio > rectRatio) {
@@ -3516,8 +4424,8 @@ HTML_PAGE = r"""<!doctype html>
             el.className = "point-overlay";
             const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
             el.textContent = String(value);
-            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
-            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
             container.appendChild(el);
         });
     }
@@ -3532,10 +4440,10 @@ HTML_PAGE = r"""<!doctype html>
         app.calibrationBoxes.forEach(b => {
             const el = document.createElement("div");
             el.className = "box-overlay";
-            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
-            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
-            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
-            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
             el.style.left = x1 + "px";
             el.style.top = y1 + "px";
             el.style.width = (x2 - x1) + "px";
@@ -3555,8 +4463,8 @@ HTML_PAGE = r"""<!doctype html>
             if (!app.boxCalibrateMode || event.button !== 0) return;
             const r = imageContentRect(img);
             if (!r) return;
-            const sx = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
-            const sy = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+            const sx = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+            const sy = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
             drag = { sx, sy, clientX: event.clientX, clientY: event.clientY, startX: event.clientX, startY: event.clientY };
             event.preventDefault();
             event.stopPropagation();
@@ -3585,12 +4493,12 @@ HTML_PAGE = r"""<!doctype html>
             if (!drag) return;
             const r = imageContentRect(img);
             if (r) {
-                const ex = Math.max(0, Math.min(img.naturalWidth, (event.clientX - r.left) / r.width * img.naturalWidth));
-                const ey = Math.max(0, Math.min(img.naturalHeight, (event.clientY - r.top) / r.height * img.naturalHeight));
+                const ex = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+                const ey = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
                 const x1 = Math.round(Math.max(0, Math.min(drag.sx, ex)));
                 const y1 = Math.round(Math.max(0, Math.min(drag.sy, ey)));
-                const x2 = Math.round(Math.min(img.naturalWidth, Math.max(drag.sx, ex)));
-                const y2 = Math.round(Math.min(img.naturalHeight, Math.max(drag.sy, ey)));
+                const x2 = Math.round(Math.min(natW(img), Math.max(drag.sx, ex)));
+                const y2 = Math.round(Math.min(natH(img), Math.max(drag.sy, ey)));
                 if (x2 - x1 >= 2 && y2 - y1 >= 2) {
                     app.calibrationBoxes.push({ x1, y1, x2, y2 });
                     renderCalibrationBoxes();
@@ -3602,9 +4510,9 @@ HTML_PAGE = r"""<!doctype html>
         }, true);
     })();
     function imageContentRect(img) {
-        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
         const rect = img.getBoundingClientRect();
-        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const naturalRatio = natW(img) / natH(img);
         const rectRatio = rect.width / rect.height;
         let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
         if (naturalRatio > rectRatio) {
@@ -3629,8 +4537,8 @@ HTML_PAGE = r"""<!doctype html>
             el.className = "point-overlay";
             const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
             el.textContent = String(value);
-            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
-            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
             container.appendChild(el);
         });
     }
@@ -3645,10 +4553,10 @@ HTML_PAGE = r"""<!doctype html>
         app.calibrationBoxes.forEach(b => {
             const el = document.createElement("div");
             el.className = "box-overlay";
-            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
-            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
-            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
-            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
             el.style.left = x1 + "px";
             el.style.top = y1 + "px";
             el.style.width = (x2 - x1) + "px";
@@ -3661,9 +4569,9 @@ HTML_PAGE = r"""<!doctype html>
       renderBoxOverlays();
     });
     function imageContentRect(img) {
-        if (!img || img.hidden || !img.naturalWidth || !img.naturalHeight) return null;
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
         const rect = img.getBoundingClientRect();
-        const naturalRatio = img.naturalWidth / img.naturalHeight;
+        const naturalRatio = natW(img) / natH(img);
         const rectRatio = rect.width / rect.height;
         let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
         if (naturalRatio > rectRatio) {
@@ -3688,8 +4596,8 @@ HTML_PAGE = r"""<!doctype html>
             el.className = "point-overlay";
             const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
             el.title = `点 ${i + 1}: ${value}`;
-            el.style.left = (r.left + p.x / img.naturalWidth * r.width - vr.left) + "px";
-            el.style.top = (r.top + p.y / img.naturalHeight * r.height - vr.top) + "px";
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
             container.appendChild(el);
         });
     }
@@ -3704,10 +4612,10 @@ HTML_PAGE = r"""<!doctype html>
         app.calibrationBoxes.forEach(b => {
             const el = document.createElement("div");
             el.className = "box-overlay";
-            const x1 = r.left + b.x1 / img.naturalWidth * r.width - vr.left;
-            const y1 = r.top + b.y1 / img.naturalHeight * r.height - vr.top;
-            const x2 = r.left + b.x2 / img.naturalWidth * r.width - vr.left;
-            const y2 = r.top + b.y2 / img.naturalHeight * r.height - vr.top;
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
             el.style.left = x1 + "px";
             el.style.top = y1 + "px";
             el.style.width = (x2 - x1) + "px";
@@ -4261,7 +5169,32 @@ IMPORT_HTML_PAGE = r"""<!doctype html>
     });
     // === /device-point-name-xlsx ===
 
-    startButton.addEventListener("click", () => {
+    startButton.addEventListener("click", async () => {
+      // === patch-annotation-overlay ===
+      // 含 detail_*.zip 的包：识别框全部渲染完才允许进入标注页。
+      if (app.overlayEnabled && !app.overlayReady) {
+        const label = startButton.textContent;
+        startButton.disabled = true;
+        let failures = 0;
+        while (app.overlayEnabled && !app.overlayReady && failures < 30) {
+          startButton.textContent = app.overlayTotal > 0
+            ? `渲染识别框 ${app.overlayDone}/${app.overlayTotal}...`
+            : "准备识别框...";
+          await new Promise(resolve => setTimeout(resolve, 500));
+          try {
+            const response = await fetch("/api/state");
+            const state = await response.json();
+            app.overlayReady = state.overlayReady === true;
+            app.overlayDone = Number(state.overlayDone || 0);
+            app.overlayTotal = Number(state.overlayTotal || 0);
+          } catch (error) {
+            failures += 1;
+          }
+        }
+        startButton.disabled = false;
+        startButton.textContent = label;
+      }
+      // === /patch-annotation-overlay ===
       window.location.href = "/";
     });
   </script>
@@ -4535,11 +5468,16 @@ def load_yaml_scalar(config_path: Path, key: str, default: str = "") -> str:
 def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
     """读取 checklist_image_compress 嵌套配置块（清单图片压缩设置）。
 
-    返回 dict，包含 enabled / algorithm / quality / max_side 四个键；
+    返回 dict，包含 enabled / format / compress_level / algorithm / quality / max_side；
     配置缺失或解析失败时返回内置默认值，保证向后兼容。
+    新写法用 format + compress_level 控制无损 PNG；旧的 algorithm/quality 仍然生效。
     """
     defaults: dict[str, object] = {
         "enabled": True,
+        # 嵌入格式：png=无损（compress_level 控制压缩程度）/ jpeg、webp=有损（quality 控制）
+        "format": "png",
+        # PNG 无损压缩级别 0-9：越大体积越小、写入越慢，画质始终无损
+        "compress_level": 6,
         "algorithm": "jpeg",
         "quality": 82,
         "max_side": 1600,
@@ -4567,8 +5505,21 @@ def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
     result = dict(defaults)
     if "enabled" in parsed:
         result["enabled"] = str(parsed["enabled"]).strip().lower() in ("1", "true", "yes", "on")
+    if parsed.get("format"):
+        fmt = str(parsed["format"]).strip().lower()
+        result["format"] = "jpeg" if fmt in ("jpeg", "jpg") else ("webp" if fmt == "webp" else "png")
     if parsed.get("algorithm"):
-        result["algorithm"] = str(parsed["algorithm"]).strip().lower()
+        algorithm = str(parsed["algorithm"]).strip().lower()
+        result["algorithm"] = algorithm
+        # 兼容旧配置：只写 algorithm 没写 format 时，沿用 algorithm 的编码方式
+        if "format" not in parsed:
+            result["format"] = (
+                "webp" if algorithm == "webp" else ("jpeg" if algorithm in ("jpeg", "jpg") else "png")
+            )
+    try:
+        result["compress_level"] = max(0, min(9, int(float(parsed["compress_level"]))))
+    except (KeyError, TypeError, ValueError):
+        pass
     try:
         result["quality"] = max(1, min(100, int(float(parsed["quality"]))))
     except (KeyError, TypeError, ValueError):
@@ -4578,6 +5529,42 @@ def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
     except (KeyError, TypeError, ValueError):
         pass
     return result
+
+
+def checklist_embed_image_path(
+    source: Path, stem: str, config: dict[str, object], temp_dir: Path
+) -> Path:
+    """按 checklist_image_compress 配置生成一张用于嵌入 xlsx 的图片副本。
+
+    format=png 时为无损压缩，compress_level 只影响体积与写入耗时、不影响画质；
+    format=jpeg/webp 时按 quality 有损压缩。任何异常都退回原图，保证清单仍能生成。
+    """
+    if not config.get("enabled", True):
+        return source
+    try:
+        from PIL import Image as PILImage
+
+        fmt = str(config.get("format") or "png").lower()
+        max_side = int(config.get("max_side", 1600) or 0)
+        quality = int(config.get("quality", 82) or 82)
+        compress_level = int(config.get("compress_level", 6) or 0)
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        with PILImage.open(source) as handle:
+            image = handle.convert("RGB")
+            if max_side > 0 and max(image.size) > max_side:
+                image.thumbnail((max_side, max_side), PILImage.LANCZOS)
+            if fmt == "jpeg":
+                target = temp_dir / f"{stem}.jpg"
+                image.save(target, format="JPEG", quality=quality, optimize=True)
+            elif fmt == "webp":
+                target = temp_dir / f"{stem}.webp"
+                image.save(target, format="WEBP", quality=quality, optimize=True)
+            else:
+                target = temp_dir / f"{stem}.png"
+                image.save(target, format="PNG", compress_level=max(0, min(9, compress_level)))
+        return target
+    except Exception:
+        return source
 
 
 def load_checklist_chart(config_path: Path) -> dict[str, object]:
@@ -6279,6 +7266,8 @@ def prepare_accuracy_for_export(
         for item in stat.get("imagesData", []):
             if isinstance(item, dict):
                 item.pop("abnormal_type", None)
+                item.pop("gray_problem_auto", None)
+                item.pop("gray_problem_released", None)
     return exported
 
 
@@ -6619,10 +7608,11 @@ class ReviewSessionOptions:
     export_confirm_abnormal: bool = True
     # 辅助原图包 orig_images-*.zip 的导出范围：0=只错误 1=只问题图片 2=都导出
     orig_images_export_mode: int = 0
-    # 偏移/模糊/遮掩 快捷键与“清空状态”快捷键（authority.yaml）
+    # 偏移/模糊/遮掩/失误 快捷键与“清空状态”快捷键（authority.yaml）
     abnormal_hotkey_offset: str = "z"
     abnormal_hotkey_blur: str = "x"
     abnormal_hotkey_occlusion: str = "c"
+    abnormal_hotkey_mistake: str = "v"
     clear_status_hotkey: str = " "
 
     def session_kwargs(self) -> dict[str, Any]:
@@ -6676,6 +7666,7 @@ class ReviewSessionOptions:
             "abnormal_hotkey_offset": self.abnormal_hotkey_offset,
             "abnormal_hotkey_blur": self.abnormal_hotkey_blur,
             "abnormal_hotkey_occlusion": self.abnormal_hotkey_occlusion,
+            "abnormal_hotkey_mistake": self.abnormal_hotkey_mistake,
             "clear_status_hotkey": self.clear_status_hotkey,
         }
 
@@ -6742,6 +7733,7 @@ class ReviewSession:
         abnormal_hotkey_offset: str = "z",
         abnormal_hotkey_blur: str = "x",
         abnormal_hotkey_occlusion: str = "c",
+        abnormal_hotkey_mistake: str = "v",
         clear_status_hotkey: str = " ",
     ) -> None:
         self.input_package = input_package
@@ -6769,6 +7761,7 @@ class ReviewSession:
         self.abnormal_hotkey_offset = str(abnormal_hotkey_offset or "z")
         self.abnormal_hotkey_blur = str(abnormal_hotkey_blur or "x")
         self.abnormal_hotkey_occlusion = str(abnormal_hotkey_occlusion or "c")
+        self.abnormal_hotkey_mistake = str(abnormal_hotkey_mistake or "v")
         self.clear_status_hotkey = str(clear_status_hotkey)
         self.output_root = output_root
         self.config_path = config_path
@@ -6846,6 +7839,107 @@ class ReviewSession:
             except FileNotFoundError:
                 logging.warning("m 模式 detail_*.zip 内缺少 detail.json，忽略重合度显示")
         # === /patch-detail-iou ===
+        # === patch-annotation-overlay ===
+        # 含 detail_*.zip 的包：先把所有识别框渲染进内存缓存，完成后再放行标注。
+        self.overlay_cache: dict[str, bytes] = {}
+        # patch-overlay-image-mode-coord: (algo, name) -> 显示像素/坐标像素
+        self.overlay_coord_scales: dict[tuple[str, str], float] = {}
+        self.overlay_done = 0
+        self.overlay_total = 0
+        self.overlay_ready = self.detail_zip is None
+        self.overlay_lock = threading.Lock()
+        # === patch-overlay-image-mode ===
+        # 主图模式与放大倍数（config-*.yaml）；default 用 image_result 平台图。
+        self.image_mode = _overlay_normalize_mode(
+            load_yaml_scalar(self.config_path, "Annotation_Image_Mode", OVERLAY_MODE_DEFAULT)
+        )
+        try:
+            self.image_zoom = float(
+                load_yaml_scalar(self.config_path, "Annotation_Image_Zoom", str(OVERLAY_ZOOM_DEFAULT))
+            )
+        except (TypeError, ValueError):
+            self.image_zoom = OVERLAY_ZOOM_DEFAULT
+        if self.image_zoom <= 0:
+            self.image_zoom = 1.0
+        try:
+            self.image_max_width = int(
+                float(
+                    load_yaml_scalar(
+                        self.config_path, "Annotation_Image_Max_Width", str(OVERLAY_MAX_WIDTH_DEFAULT)
+                    )
+                )
+            )
+        except (TypeError, ValueError):
+            self.image_max_width = OVERLAY_MAX_WIDTH_DEFAULT
+        logging.info(
+            "识别框图模式: %s（放大 %.2fx，宽度上限 %d）",
+            self.image_mode,
+            self.image_zoom,
+            self.image_max_width,
+        )
+        # === patch-overlay-label-font ===
+        # 黄框文字字号：字号 = 图宽 × (框宽/图宽) × scale，夹到 [min, max]
+        try:
+            self.label_font_scale = float(
+                load_yaml_scalar(
+                    self.config_path, "Annotation_Label_Font_Scale", str(OVERLAY_LABEL_FONT_SCALE)
+                )
+            )
+        except (TypeError, ValueError):
+            self.label_font_scale = OVERLAY_LABEL_FONT_SCALE
+        try:
+            self.label_font_min = int(
+                float(
+                    load_yaml_scalar(
+                        self.config_path, "Annotation_Label_Font_Min", str(OVERLAY_LABEL_FONT_MIN)
+                    )
+                )
+            )
+        except (TypeError, ValueError):
+            self.label_font_min = OVERLAY_LABEL_FONT_MIN
+        try:
+            self.label_font_max = int(
+                float(
+                    load_yaml_scalar(
+                        self.config_path, "Annotation_Label_Font_Max", str(OVERLAY_LABEL_FONT_MAX)
+                    )
+                )
+            )
+        except (TypeError, ValueError):
+            self.label_font_max = OVERLAY_LABEL_FONT_MAX
+        if self.label_font_scale <= 0:
+            self.label_font_scale = OVERLAY_LABEL_FONT_SCALE
+        if self.label_font_min < 6:
+            self.label_font_min = 6
+        if self.label_font_max < self.label_font_min:
+            self.label_font_max = self.label_font_min
+        logging.info(
+            "黄框文字字号: 框宽×%.2f（%d~%d px）",
+            self.label_font_scale,
+            self.label_font_min,
+            self.label_font_max,
+        )
+        # === /patch-overlay-label-font ===
+        # === /patch-overlay-image-mode ===
+        # === patch-gray-problem-image ===
+        # 黑白底图检测放在识别框预渲染之前：命中的点位既不画框、也不做 ONNX 推理，
+        # 直接判为「问题图片」并排到需要人工判定的点位之后。
+        self.gray_problem_keys: set[tuple[str, str]] = set()
+        self.gray_problem_stats: dict[tuple[str, str], dict[str, Any]] = {}
+        # 本轮是否真的跑过黑白检测（没跑就不能按「本轮没命中」去撤销旧判定）
+        self.gray_problem_scanned = False
+        try:
+            self._detect_gray_problem_images()
+        except Exception as exc:  # 检测失败按原流程继续，不影响标注
+            logging.warning("黑白问题图检测失败，按原流程继续: %s", exc)
+        # === /patch-gray-problem-image ===
+        if self.detail_zip is not None:
+            try:
+                self._warm_overlay_cache()
+            except Exception as exc:  # 预热失败降级为按需渲染，不阻断标注
+                logging.warning("识别框预渲染失败，改为按需渲染: %s", exc)
+                self.overlay_ready = True
+        # === /patch-annotation-overlay ===
         self.metadata = self._load_metadata()
         # === device-point-name-xlsx ===
         # 设备配置清单映射：仅在含 detail_*.zip 的包上生效（无 detail 的包行为不变）。
@@ -6902,6 +7996,13 @@ class ReviewSession:
                 self._run_batch_inference()
             else:
                 logging.info("推理聚焦：非 H 模式，跳过")
+        # === patch-gray-problem-image ===
+        # 放在历史标注回填之后：黑白问题图的判定不被历史结果覆盖。
+        try:
+            self._apply_gray_problem_images()
+        except Exception as exc:
+            logging.warning("黑白问题图落判失败: %s", exc)
+        # === /patch-gray-problem-image ===
         validate_reviewed_package(self.accuracy, self.image_tree)
         self._log_detail_recognition_coverage()
 
@@ -7015,6 +8116,7 @@ class ReviewSession:
         pending = []  # (algo_type, image_name, recognition, src, point_name)
         skipped_confirmed = 0
         skipped_algo = 0
+        skipped_gray = 0  # patch-gray-problem-image
         for stat in self.accuracy.get("data", {}).get("statistic", []):
             if not isinstance(stat, dict):
                 continue
@@ -7035,6 +8137,12 @@ class ReviewSession:
                 src = self.image_tree / algo_type / image_name
                 if not src.is_file():
                     continue
+                # === patch-gray-problem-image ===
+                # 黑白问题图已直接判为「问题图片」，不做 ONNX 推理
+                if (algo_type, image_name) in getattr(self, "gray_problem_keys", ()):
+                    skipped_gray += 1
+                    continue
+                # === /patch-gray-problem-image ===
                 recognition = str(item.get("recognition") or "")
                 if self.detail_records:
                     # 兼容 detail_*.zip：渲染 recognition 文字与 mode2“识别结果”列同一数据来源
@@ -7043,16 +8151,19 @@ class ReviewSession:
                 pending.append((algo_type, image_name, recognition, src, point_name))
         if not pending:
             logging.info(
-                "推理聚焦：无未确认待推理图片，跳过加载 ONNX（跳过已确认 %d 张，跳过非目标算法 %d 张）",
+                "推理聚焦：无未确认待推理图片，跳过加载 ONNX"
+                "（跳过已确认 %d 张，跳过非目标算法 %d 张，跳过黑白问题图 %d 张）",
                 skipped_confirmed,
                 skipped_algo,
+                skipped_gray,
             )
             return
         logging.info(
-            "推理聚焦：待推理 %d 张，跳过已确认 %d 张，跳过非目标算法 %d 张",
+            "推理聚焦：待推理 %d 张，跳过已确认 %d 张，跳过非目标算法 %d 张，跳过黑白问题图 %d 张",
             len(pending),
             skipped_confirmed,
             skipped_algo,
+            skipped_gray,
         )
         draw_boxes = bool(cfg.get("draw_boxes", True))
         draw_recognition = bool(cfg.get("draw_recognition", True))
@@ -7074,8 +8185,11 @@ class ReviewSession:
                 point_name_color = POINT_NAME_END_COLORS[color_lower]
             elif point_name_color_name.startswith("#") and len(point_name_color_name) in (4, 7):
                 point_name_color = point_name_color_name
+        if draw_point_name and not any(str(item[4] or "").strip() for item in pending):
+            logging.info("推理聚焦: 待推理图片均无点位名称，渲染图不会绘制点位名")
         self.infer_image_root.mkdir(parents=True, exist_ok=True)
         total = 0
+        no_box = 0
         for algo_type, image_name, recognition, src, point_name in pending:
             if point_name_end_open and point_name_end_characters > 0:
                 point_name = point_name[-point_name_end_characters:]
@@ -7090,14 +8204,19 @@ class ReviewSession:
                     point_name_position=point_name_position,
                 ):
                     total += 1
+                else:
+                    no_box += 1
             except Exception as exc:
+                no_box += 1
                 logging.warning(
                     "推理失败，跳过: %s/%s: %s", algo_type, image_name, exc
                 )
-        if total:
-            logging.info("推理聚焦: %d 张图片生成渲染图", total)
-        else:
-            logging.info("推理聚焦: 无可用单框图片")
+        logging.info(
+            "推理聚焦: 完成 %d 张（已绘制 %d 张，无检测框跳过 %d 张）",
+            len(pending),
+            total,
+            no_box,
+        )
 
     def _infer_one(
         self,
@@ -7123,9 +8242,15 @@ class ReviewSession:
         if image is None:
             return False
         detections = inferencer.infer(image)
-        if len(detections) != 1:
-            # 0 个或 >1 个框：不生成渲染图，前端回退原图
+        if not detections:
+            # 没有检测到框：无从绘制，前端回退原图
             return False
+        if len(detections) > 1:
+            # 多框（绿框/红框同时命中）时取置信度最高的一个：
+            # 聚焦与绘制都以它为准，避免整张图被跳过、表现为“推理绘制失效”
+            detections = [
+                max(detections, key=lambda item: float(item.get("confidence") or 0.0))
+            ]
         rendered = render_inference_image(
             image,
             detections,
@@ -7372,6 +8497,419 @@ class ReviewSession:
                 return value
         return None
     # === /patch-detail-iou ===
+
+    # === patch-annotation-overlay ===
+    def _overlay_targets(self) -> list[tuple[str, str]]:
+        """accuracy.json 里所有 (algoType, imageName)，去重保序。"""
+        targets: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        statistic = self.accuracy.get("data", {}).get("statistic")
+        for stat in statistic or []:
+            if not isinstance(stat, dict):
+                continue
+            algo_type = str(stat.get("algoType") or "").strip()
+            if not algo_type:
+                continue
+            for item in stat.get("imagesData") or []:
+                if not isinstance(item, dict):
+                    continue
+                image_name = str(item.get("imageName") or "").strip()
+                if not image_name:
+                    continue
+                key = (algo_type, image_name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                targets.append(key)
+        return targets
+
+    def _warm_overlay_cache(self) -> None:
+        """预渲染所有能查到 detail 记录的点位；完成后置 overlay_ready。"""
+        targets = [
+            (algo_type, image_name)
+            for algo_type, image_name in self._overlay_targets()
+            if self._lookup_detail_record(algo_type, image_name) is not None
+        ]
+        self.overlay_total = len(targets)
+        self.overlay_done = 0
+        logging.info("识别框预渲染开始: %d 张", self.overlay_total)
+        # patch-overlay-warm-parallel: default 模式要放大底图，串行太慢，
+        # PIL 的 resize/JPEG 编码会释放 GIL，多线程能明显压缩等待时间。
+        workers = min(4, max(1, (os.cpu_count() or 1)))
+        if workers <= 1 or len(targets) <= 1:
+            for algo_type, image_name in targets:
+                self.render_overlay(algo_type, image_name)
+                self.overlay_done += 1
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _warm_one(target: tuple[str, str]) -> None:
+                self.render_overlay(target[0], target[1])
+                with self.overlay_lock:
+                    self.overlay_done += 1
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_warm_one, targets))
+        self.overlay_ready = True
+        logging.info("识别框预渲染完成: %d 张", self.overlay_total)
+
+    def render_overlay(
+        self,
+        algo_type: str,
+        image_name: str,
+        plain: bool = False,
+        mode: str | None = None,
+    ) -> bytes | None:
+        """按模式返回主图字节。
+
+        mode=None 用 config 的 Annotation_Image_Mode；plain=True 等价 mode=plain。
+        default 用 image_result 平台图放大后只画黄框；overlay 用 detail 原图画三层框。
+        """
+        active = _overlay_normalize_mode(
+            mode if mode is not None else getattr(self, "image_mode", OVERLAY_MODE_DEFAULT)
+        )
+        if plain:
+            active = "plain"
+        # === patch-gray-problem-image ===
+        # 黑白问题图不画任何识别框（省掉 opencv/PIL 绘框）
+        if (algo_type, image_name) in getattr(self, "gray_problem_keys", ()):
+            active = "plain"
+        # === /patch-gray-problem-image ===
+        zoom = float(getattr(self, "image_zoom", OVERLAY_ZOOM_DEFAULT) or 1.0)
+        max_width = int(getattr(self, "image_max_width", OVERLAY_MAX_WIDTH_DEFAULT) or 0)
+        key = f"{algo_type}/{image_name}|{active}|{zoom:.3f}|{max_width}"
+
+        with self.overlay_lock:
+            cached = self.overlay_cache.get(key)
+        if cached is not None:
+            return cached
+
+        record = self._lookup_detail_record(algo_type, image_name)
+        platform_image = self.image_tree / algo_type / image_name
+        orig_image: Path | None = None
+        if self.detail_root is not None:
+            candidate = self.detail_root / "orig_images" / algo_type / image_name
+            if candidate.is_file():
+                orig_image = candidate
+
+        # default/plain 用 image_result 的平台渲染图（OpenCV 已画好推理框），
+        # overlay 用 detail 包内原图；缺哪个退回另一个，都不存在就返回 None。
+        if active == "overlay":
+            ordered = [orig_image, platform_image]
+        else:
+            ordered = [platform_image, orig_image]
+        base = next((path for path in ordered if path is not None and path.is_file()), None)
+        if base is None:
+            return None
+
+        scale = 1.0
+        if active == "default":
+            # 框坐标与 orig_images 同一坐标系：底图尺寸不一致时先归一到同一坐标系，
+            # 再乘配置的放大倍数，最后按输出宽度上限收敛。
+            if orig_image is not None and base != orig_image:
+                base_width = _overlay_image_size(base)[0]
+                ref_width = _overlay_image_size(orig_image)[0]
+                ratio = (ref_width / base_width) if base_width else 1.0
+                scale = zoom * ratio if ratio > 0 else zoom
+            else:
+                scale = zoom
+            if max_width:
+                base_width = _overlay_image_size(base)[0]
+                if base_width and base_width * scale > max_width:
+                    scale = max_width / base_width
+
+        if active == "default":
+            # 放大后的像素空间 / 标注坐标空间，前端用它换算标定点与框
+            with self.overlay_lock:
+                self.overlay_coord_scales[(algo_type, image_name)] = float(scale)
+
+        payload = render_overlay_image(
+            base,
+            None if active == "plain" else record,
+            algo_type,
+            mode=active,
+            scale=scale,
+            max_width=max_width,
+            # patch-overlay-label-font
+            label_font_scale=self.label_font_scale,
+            label_font_min=self.label_font_min,
+            label_font_max=self.label_font_max,
+        )
+        with self.overlay_lock:
+            self.overlay_cache[key] = payload
+        return payload
+    # === /patch-annotation-overlay ===
+
+    # === patch-gray-problem-image ===
+    def _gray_problem_base_path(self, algo_type: str, image_name: str) -> Path | None:
+        """黑白检测用哪张底图：带 detail_*.zip 用 detail 内原图，否则用 image_result 平台图。"""
+        if self.detail_root is not None:
+            candidate = self.detail_root / "orig_images" / algo_type / image_name
+            if candidate.is_file():
+                return candidate
+        candidate = self.image_tree / algo_type / image_name
+        return candidate if candidate.is_file() else None
+
+    def _detect_gray_problem_images(self) -> None:
+        """CV 分析所有点位底图，把黑白图片点位记进 gray_problem_keys。"""
+        import time
+
+        config = load_gray_problem_config(self.config_path)
+        if not config.get("enabled"):
+            logging.info("黑白问题图检测: 未启用（gray_problem_image.enabled=false）")
+            return
+        include_list = _gray_problem_algo_list(config.get("include_algo_types"))
+        exclude_list = _gray_problem_algo_list(config.get("exclude_algo_types"))
+        if include_list:
+            logging.info(
+                "黑白问题图检测: 已启用（白名单 %s；其他类别全部放行，走原流程）",
+                "、".join(include_list),
+            )
+            if exclude_list:
+                logging.info("黑白问题图检测: 白名单内再排除 %s", "、".join(exclude_list))
+        else:
+            logging.info(
+                "黑白问题图检测: 已启用（判定全部类别；放行 %s）",
+                "、".join(exclude_list) or "无",
+            )
+        logging.info(
+            "黑白问题图判定阈值: 灰度占比>=%.2f，有彩占比(chroma>=%.0f)<=%.3f，"
+            "明显彩色占比(chroma>=%.0f)<=%.4f，成片彩色占比<=%.5f"
+            "（严格模式：有成片彩色即按正常图处理）",
+            float(config.get("gray_ratio") or 0.92),
+            float(config.get("strong_chroma") or 40.0),
+            float(config.get("max_strong_ratio") or 0.01),
+            float(config.get("high_chroma") or 60.0),
+            float(config.get("max_high_chroma_ratio") or 0.0005),
+            float(config.get("max_solid_ratio", 0.00002)),
+        )
+        targets: list[tuple[str, str, Path]] = []
+        seen: set[tuple[str, str]] = set()
+        skipped_algos: dict[str, int] = {}
+        for stat in self.accuracy.get("data", {}).get("statistic", []) or []:
+            if not isinstance(stat, dict):
+                continue
+            algo_type = str(stat.get("algoType") or "").strip()
+            if not algo_type:
+                continue
+            if not gray_problem_algo_enabled(algo_type, config):
+                # 配置里排除的类别：黑白图片也放行，全部交人工判定
+                skipped_algos[algo_type] = len(stat.get("imagesData") or [])
+                continue
+            for item in stat.get("imagesData") or []:
+                if not isinstance(item, dict):
+                    continue
+                image_name = str(item.get("imageName") or "").strip()
+                if not image_name or (algo_type, image_name) in seen:
+                    continue
+                path = self._gray_problem_base_path(algo_type, image_name)
+                if path is None:
+                    continue
+                seen.add((algo_type, image_name))
+                targets.append((algo_type, image_name, path))
+        if skipped_algos:
+            logging.info(
+                "黑白问题图检测: 按配置放行类别 %s（共 %d 张，黑白也交人工判定）",
+                "、".join(sorted(skipped_algos)),
+                sum(skipped_algos.values()),
+            )
+        if not targets:
+            logging.info("黑白问题图检测: 没有可分析的底图")
+            return
+        started = time.monotonic()
+        logging.info("黑白问题图检测开始: %d 张", len(targets))
+
+        def _analyze_one(target: tuple[str, str, Path]) -> None:
+            algo_type, image_name, path = target
+            stats = analyze_gray_image(path, config)
+            if not stats.get("is_gray"):
+                return
+            with self.overlay_lock:
+                self.gray_problem_keys.add((algo_type, image_name))
+                self.gray_problem_stats[(algo_type, image_name)] = stats
+            logging.info(
+                "黑白问题图命中: %s/%s（灰度 %.1f%%，有彩 %.2f%%，明显彩色 %.3f%%，"
+                "成片彩色 %.4f%%，平均色度 %.2f，框占比 %.2f%%）",
+                algo_type,
+                image_name,
+                stats["gray_ratio"] * 100.0,
+                stats.get("strong_ratio", 0.0) * 100.0,
+                stats.get("high_chroma_ratio", 0.0) * 100.0,
+                stats.get("solid_ratio", 0.0) * 100.0,
+                stats["mean_chroma"],
+                stats["box_ratio"] * 100.0,
+            )
+
+        workers = min(4, max(1, (os.cpu_count() or 1)))
+        if workers <= 1 or len(targets) <= 1:
+            for target in targets:
+                _analyze_one(target)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_analyze_one, targets))
+        logging.info(
+            "黑白问题图检测完成: %d/%d 张命中，耗时 %.2fs",
+            len(self.gray_problem_keys),
+            len(targets),
+            time.monotonic() - started,
+        )
+        if self.gray_problem_keys:
+            by_algo: dict[str, int] = {}
+            for algo_name, _ in self.gray_problem_keys:
+                by_algo[algo_name] = by_algo.get(algo_name, 0) + 1
+            logging.info(
+                "黑白问题图命中分布: %s",
+                "、".join(f"{name}={count}" for name, count in sorted(by_algo.items())),
+            )
+        self.gray_problem_scanned = True
+
+    def _apply_gray_problem_images(self) -> None:
+        """黑白问题图：直接判为「问题图片」(auditStatus=3)，并整体排到该类别末尾。"""
+        keys = getattr(self, "gray_problem_keys", None)
+        # 放行类别先撤掉上一次自动判定的残留（快照恢复 / 之前未放行时跑的包）；
+        # 白名单类别只要本轮检测跑过，也按最新阈值复核一遍，不命中的同样撤销。
+        self._release_gray_problem_images(keys if getattr(self, "gray_problem_scanned", False) else None)
+        if not keys:
+            return
+        marked = 0
+        kept = 0
+        moved = 0
+        for stat in self.accuracy.get("data", {}).get("statistic", []) or []:
+            if not isinstance(stat, dict):
+                continue
+            algo_type = str(stat.get("algoType") or "").strip()
+            images = stat.get("imagesData") or []
+            head: list[Any] = []
+            tail: list[Any] = []
+            for item in images:
+                if not isinstance(item, dict):
+                    head.append(item)
+                    continue
+                key = (algo_type, str(item.get("imageName") or "").strip())
+                if key not in keys:
+                    head.append(item)
+                    continue
+                current = status_value(item.get("auditStatus"))
+                if current in (1, 2):
+                    # 人工已判定「对/错」的不覆盖，只保留人工结论
+                    kept += 1
+                elif current != 3:
+                    marked += 1
+                    item["auditStatus"] = 3
+                    item["gray_problem_auto"] = True
+                tail.append(item)
+            if tail and len(tail) != len(images):
+                moved += len(tail)
+                stat["imagesData"] = head + tail
+        logging.info(
+            "黑白问题图: %d 张命中（新判定 %d 张，保留人工结论 %d 张），%d 张已排到类别末尾",
+            len(keys),
+            marked,
+            kept,
+            moved,
+        )
+        self._clamp_position()
+
+    # === patch-gray-exclude-reset ===
+    def _looks_gray_problem(self, algo_type: str, image_name: str, config: dict[str, Any]) -> bool:
+        """旧数据迁移用：重新 CV 复核该点位底图是否黑白。"""
+        if not image_name or not config.get("enabled"):
+            return False
+        path = self._gray_problem_base_path(algo_type, image_name)
+        if path is None:
+            return False
+        try:
+            return bool(analyze_gray_image(path, config).get("is_gray"))
+        except Exception as exc:
+            logging.warning("黑白复核失败: %s/%s: %s", algo_type, image_name, exc)
+            return False
+
+    def _release_gray_problem_images(self, keep_keys: set | None = None) -> None:
+        """撤销上一次由黑白判定写入的「问题图片」。
+
+        两类点位会撤销：
+        1. 配置放行的类别（不在白名单里的）：判定一律撤销，交人工；
+        2. 白名单类别里、上一轮被自动判过、本轮按最新阈值不再命中的
+           （keep_keys 为本轮命中集合；None 表示本轮没跑检测，不动白名单类别）——
+           阈值收紧后，旧的误判不能一直挂着。
+
+        带 gray_problem_auto 标记的直接撤销；旧版本留下的判定没有标记，
+        用 CV 复核确认底图确实黑白后才撤销（并打 gray_problem_released，
+        人工之后重新判定的问题图片不再被撤销）。
+        后门关键字（算法异常/超时）判定的、以及历史库/人工判定的，一律不动。
+        """
+        config = load_gray_problem_config(self.config_path)
+        released = 0
+        migrated = 0
+        kept = 0
+        for stat in self.accuracy.get("data", {}).get("statistic", []) or []:
+            if not isinstance(stat, dict):
+                continue
+            algo_type = str(stat.get("algoType") or "").strip()
+            if not algo_type:
+                continue
+            if gray_problem_algo_enabled(algo_type, config):
+                # 白名单类别：本轮检测没跑，或本轮仍然命中 → 保持不动
+                if keep_keys is None:
+                    continue
+                for item in stat.get("imagesData") or []:
+                    if not isinstance(item, dict) or not item.get("gray_problem_auto"):
+                        continue
+                    key = (algo_type, str(item.get("imageName") or "").strip())
+                    if key in keep_keys:
+                        continue
+                    if status_value(item.get("auditStatus")) == 3 and not item.get("abnormal_type"):
+                        item["auditStatus"] = 0
+                        released += 1
+                    item.pop("gray_problem_auto", None)
+                continue
+            for item in stat.get("imagesData") or []:
+                if not isinstance(item, dict):
+                    continue
+                recognition = str(item.get("recognition") or "")
+                direct_hit = any(
+                    kw in recognition
+                    for kw in getattr(self, "direct_problem_images", ()) or ()
+                )
+                if not item.get("gray_problem_auto"):
+                    if status_value(item.get("auditStatus")) != 3 or item.get("gray_problem_released"):
+                        continue
+                    if direct_hit:
+                        kept += 1
+                        continue
+                    # 带异常类型（人工/系统标注的问题类型）的同样不动
+                    if item.get("abnormal_type"):
+                        kept += 1
+                        continue
+                    # 旧版本判定没有标记：CV 复核确为黑白才撤销
+                    if self._looks_gray_problem(algo_type, str(item.get("imageName") or ""), config):
+                        item["auditStatus"] = 0
+                        item["gray_problem_released"] = True
+                        released += 1
+                        migrated += 1
+                    else:
+                        kept += 1
+                    continue
+                # 后门关键字（算法异常/超时）判定的问题图片优先，不能被撤销
+                if direct_hit:
+                    kept += 1
+                    continue
+                item.pop("gray_problem_auto", None)
+                if status_value(item.get("auditStatus")) == 3 and not item.get("abnormal_type"):
+                    item["auditStatus"] = 0
+                    released += 1
+        if released or kept:
+            logging.info(
+                "黑白问题图放行: 撤销 %d 张问题图片（其中旧数据复核迁移 %d 张），历史库/人工判定的 %d 张未动",
+                released,
+                migrated,
+                kept,
+            )
+    # === /patch-gray-exclude-reset ===
+
+    # === /patch-gray-problem-image ===
 
     def infer_image_path(self, algo_type: str, image_name: str) -> Path | None:
         path = self.infer_image_root / algo_type / image_name
@@ -7954,33 +9492,8 @@ class ReviewSession:
         temp_img_dir = self.temp_root / "mode2_imgs"
         temp_img_dir.mkdir(parents=True, exist_ok=True)
         def _compress_for_excel(src: Path, stem: str) -> Path:
-            """把图片重新编码为体积更小的 JPEG，供嵌入 Excel。
-
-            Excel 单元格只按固定尺寸渲染，原图无需保留大分辨率；
-            质量/分辨率适度降低后，肉眼无差别，xlsx 媒体体积可大幅减小。
-            enabled=false 时原样返回，不做压缩。
-            """
-            if not compress_cfg.get("enabled", True):
-                return src
-            try:
-                algorithm = str(compress_cfg.get("algorithm", "jpeg")).lower()
-                if algorithm == "webp":
-                    dst = temp_img_dir / f"{stem}.webp"
-                else:
-                    dst = temp_img_dir / f"{stem}.jpg"
-                with PILImage.open(src) as im:
-                    im = im.convert("RGB")
-                    max_side = int(compress_cfg.get("max_side", 1600))
-                    if max(im.size) > max_side:
-                        im.thumbnail((max_side, max_side), PILImage.LANCZOS)
-                    quality = int(compress_cfg.get("quality", 82))
-                    if algorithm == "webp":
-                        im.save(dst, format="WEBP", quality=quality, optimize=True)
-                    else:
-                        im.save(dst, format="JPEG", quality=quality, optimize=True)
-                return dst
-            except Exception:
-                return src
+            """按 checklist_image_compress 配置生成嵌图副本（PNG 无损 / JPEG 有损）。"""
+            return checklist_embed_image_path(src, stem, compress_cfg, temp_img_dir)
 
         
         for seq, (algo_type, item) in enumerate(all_items, 1):
@@ -8160,6 +9673,10 @@ class ReviewSession:
         except ImportError as exc:
             raise RuntimeError("生成问题图片 xlsx 需要 openpyxl 和 Pillow") from exc
 
+        # classic 样式同样按 config-x.yaml 的 checklist_image_compress 处理嵌入图片
+        compress_cfg = load_checklist_image_compress(self.config_path)
+        embed_temp_dir = self.temp_root / "checklist_imgs"
+
         workbook_path = nonconflicting_path(self.output_root / f"{dated_attachment_output_stem(self.input_package)}-清单.xlsx")
         workbook = Workbook()
         sheet = workbook.active
@@ -8238,10 +9755,11 @@ class ReviewSession:
 
         # === patch: point-accuracy-in-checklist ===
         # 点位准确率 = 算法正常数量 / 总点位
-        # 算法正常 = 总点位 - 偏移/模糊/遮掩/算法不准
+        # 算法正常 = 总点位 - 偏移/模糊/遮掩/失误/算法不准
         offset_count = 0
         blur_count = 0
         cover_count = 0
+        mistake_count = 0
         inacc_stat_count = 0
 
         for item in all_items:
@@ -8258,9 +9776,16 @@ class ReviewSession:
                     blur_count += 1
                 elif abn == "遮掩":
                     cover_count += 1
+                elif abn == "失误":
+                    mistake_count += 1
                     
-        normal_point_count = max(0, total_count - offset_count - blur_count - cover_count - inacc_stat_count)
-        valid_total = normal_point_count + offset_count + blur_count + cover_count + inacc_stat_count
+        normal_point_count = max(
+            0,
+            total_count - offset_count - blur_count - cover_count - mistake_count - inacc_stat_count,
+        )
+        valid_total = (
+            normal_point_count + offset_count + blur_count + cover_count + mistake_count + inacc_stat_count
+        )
         
         def pct(val):
             return f"{val * 100 / valid_total:.1f}%" if valid_total else "0.0%"
@@ -8269,6 +9794,7 @@ class ReviewSession:
         s2 = pct(offset_count)
         s3 = pct(blur_count)
         s4 = pct(cover_count)
+        s6 = pct(mistake_count)
         s5 = pct(inacc_stat_count)
 
         normal_accuracy_rate = (
@@ -8409,6 +9935,8 @@ class ReviewSession:
                     record["solution"] = "1.图片存在模糊等影响识别因素 2.轻度模糊可以尝试重新采集，解决稍微模糊时的识别准确率，但是最好直接解决模糊问题，避免偶发性无法捕获图像目标"
                 elif abn == "遮掩":
                     record["solution"] = "1.遮掩或显示屏不显示又或黑白等图片内无识别对象性质问题，需要现场及时处理"
+                elif abn == "失误":
+                    record["solution"] = "1.现场存在人为操作失误（误动云台/预置位、碰动设备或柜门等） 2.核实并恢复设备与预置位原状态，规范现场操作后重新识别验证，必要时重新采集图片"
                 else:
                     record["solution"] = resolve_solution(
                         self.solution_rules,
@@ -8429,7 +9957,12 @@ class ReviewSession:
                 else:
                     inaccurate_rows.append(record)
 
+        # 嵌图临时文件的自增编号：write_section 会被多段复用，sequence 每段都从 1 起，
+        # 直接用 sequence 会导致不同段落的临时图片互相覆盖。
+        embed_seq = 0
+
         def write_section(row: int, title: str, rows: list[dict[str, Any]]) -> int:
+            nonlocal embed_seq
             sheet.merge_cells(start_row=row, start_column=1, end_row=row + 1, end_column=9)
             title_cell = sheet.cell(row, 1, title)
             title_cell.font = Font(bold=True, color="FF0000", size=16)
@@ -8469,9 +10002,13 @@ class ReviewSession:
                     if column == 1:
                         cell.font = Font(color="000000")
                 try:
-                    with PILImage.open(image_path) as source:
+                    embed_seq += 1
+                    embed_path = checklist_embed_image_path(
+                        image_path, f"classic_{embed_seq}", compress_cfg, embed_temp_dir
+                    )
+                    with PILImage.open(embed_path) as source:
                         width, height = source.size
-                    image = ExcelImage(image_path)
+                    image = ExcelImage(embed_path)
                     scale = min(image_display_width / width, image_display_height / height)
                     image.width = int(width * scale)
                     image.height = int(height * scale)
@@ -8514,6 +10051,10 @@ class ReviewSession:
             stats_parts.append(f"遮掩点位{cover_count}个")
             pct_names.append("遮掩")
             pct_values.append(s4)
+        if mistake_count > 0:
+            stats_parts.append(f"失误点位{mistake_count}个")
+            pct_names.append("失误")
+            pct_values.append(s6)
         if inacc_stat_count > 0:
             stats_parts.append(f"算法不准{inacc_stat_count}个")
             pct_names.append("不准")
@@ -8595,22 +10136,25 @@ class ReviewSession:
         布局与 mode2 的“算法准确率”一致；并在合计行下方附加两张 seaborn 图：
         1) 堆叠直方图：x 轴为算法类别（默认按记录总数从左到右递增），
            图例位于图内右上方，状态色自下而上由淡到鲜艳，可 3D 化；
-        2) 饼图：展示合计行各状态（准确/不准确/偏移/模糊/遮掩/未定义）占比，
+        2) 饼图：展示合计行各状态（准确/不准确/偏移/模糊/遮掩/失误/未定义）占比，
            可伪 3D 化；内部百分比与外部状态名按梯度螺旋逐级错开半径，避免相互遮盖。
         两张图都弱化“准确/正常”（浅色、标签转灰），异常状态保持鲜艳；
         堆叠直方图的图例自上而下与堆叠次序一致（正常状态排在图例最下方）。
         显示细节由 checklist_chart 配置控制（可隐藏轴标签/标题等）。
         """
         # 汇总各算法状态：
-        # 偏移/模糊/遮掩 的点位自动从 不准确/问题图片 中排除；
-        # 问题图片（无偏移/模糊/遮掩）与未审核一并归入 未定义。
+        # 偏移/模糊/遮掩/失误 的点位自动从 不准确/问题图片 中排除；
+        # 问题图片（无偏移/模糊/遮掩/失误）与未审核一并归入 未定义。
         algo_stats: dict[str, dict[str, int]] = {}
         for stat in self.accuracy.get("data", {}).get("statistic", []):
             at = str(stat.get("algoType") or "").strip()
             if not at:
                 continue
             if at not in algo_stats:
-                algo_stats[at] = {"total": 0, "correct": 0, "inacc": 0, "offset": 0, "blur": 0, "cover": 0, "undefined": 0}
+                algo_stats[at] = {
+                    "total": 0, "correct": 0, "inacc": 0,
+                    "offset": 0, "blur": 0, "cover": 0, "mistake": 0, "undefined": 0,
+                }
             for i in stat.get("imagesData", []):
                 if not isinstance(i, dict):
                     continue
@@ -8625,10 +10169,12 @@ class ReviewSession:
                     algo_stats[at]["blur"] += 1
                 elif abn == "遮掩":
                     algo_stats[at]["cover"] += 1
+                elif abn == "失误":
+                    algo_stats[at]["mistake"] += 1
                 elif status == 2:
                     algo_stats[at]["inacc"] += 1
                 else:
-                    # 未审核(0) 与 问题图片(3，无偏移/模糊/遮掩) 归入未定义
+                    # 未审核(0) 与 问题图片(3，无偏移/模糊/遮掩/失误) 归入未定义
                     algo_stats[at]["undefined"] += 1
         if not algo_stats:
             return
@@ -8660,28 +10206,29 @@ class ReviewSession:
         # === /patch-algo-cn-label ===
         sheet = workbook.create_sheet("算法统计", 1)
         sheet.sheet_view.showGridLines = False
-        sheet.merge_cells("A1:J1")
+        sheet.merge_cells("A1:K1")
         # 标题带站点名：墨香光伏-算法准确率统计
         sheet["A1"] = f"{station_label}-算法准确率统计"
         sheet["A1"].font = Font(bold=True, size=16)
         sheet["A1"].alignment = centered
         sheet.row_dimensions[1].height = 40
-        sheet.merge_cells("A2:J2")
-        sheet["A2"] = "统计口径：准确率 = 准确 ÷（准确 + 不准确）；偏移/模糊/遮掩/未定义不计入分母；按准确率升序排列。"
+        sheet.merge_cells("A2:K2")
+        sheet["A2"] = "统计口径：准确率 = 准确 ÷（准确 + 不准确）；偏移/模糊/遮掩/失误/未定义不计入分母；按准确率升序排列。"
         sheet["A2"].alignment = Alignment(horizontal="left", vertical="center")
-        algo_headers = ["序号", "算法类型", "记录总数", "准确", "不准确", "偏移", "模糊", "遮掩", "未定义", "准确率"]
+        algo_headers = ["序号", "算法类型", "记录总数", "准确", "不准确", "偏移", "模糊", "遮掩", "失误", "未定义", "准确率"]
         for c, h in enumerate(algo_headers, 1):
             cell = sheet.cell(3, c, h)
             cell.font = Font(bold=True)
             cell.border = border
             cell.alignment = centered
             cell.fill = PatternFill("solid", fgColor="DDDDDD")
-        algo_widths = {"A": 8, "B": 30, "C": 12, "D": 10, "E": 10, "F": 10, "G": 10, "H": 10, "I": 12, "J": 12}
+        algo_widths = {"A": 8, "B": 30, "C": 12, "D": 10, "E": 10, "F": 10, "G": 10, "H": 10, "I": 10, "J": 12, "K": 12}
         for k, v in algo_widths.items():
             sheet.column_dimensions[k].width = v
 
         r2 = 4
-        sum_total = sum_correct = sum_inacc = sum_offset = sum_blur = sum_cover = sum_undefined = 0
+        sum_total = sum_correct = sum_inacc = sum_offset = sum_blur = sum_cover = 0
+        sum_mistake = sum_undefined = 0
         for seq, at in enumerate(sorted_algos, 1):
             st = algo_stats[at]
             denom = st["correct"] + st["inacc"]
@@ -8694,9 +10241,10 @@ class ReviewSession:
             sheet.cell(r2, 6, st["offset"]).alignment = centered
             sheet.cell(r2, 7, st["blur"]).alignment = centered
             sheet.cell(r2, 8, st["cover"]).alignment = centered
-            sheet.cell(r2, 9, st["undefined"]).alignment = centered
-            sheet.cell(r2, 10, acc_str).alignment = centered
-            for c in range(1, 11):
+            sheet.cell(r2, 9, st["mistake"]).alignment = centered
+            sheet.cell(r2, 10, st["undefined"]).alignment = centered
+            sheet.cell(r2, 11, acc_str).alignment = centered
+            for c in range(1, 12):
                 sheet.cell(r2, c).border = border
             sum_total += st["total"]
             sum_correct += st["correct"]
@@ -8704,6 +10252,7 @@ class ReviewSession:
             sum_offset += st["offset"]
             sum_blur += st["blur"]
             sum_cover += st["cover"]
+            sum_mistake += st["mistake"]
             sum_undefined += st["undefined"]
             r2 += 1
 
@@ -8717,10 +10266,11 @@ class ReviewSession:
         sheet.cell(r2, 6, sum_offset).alignment = centered
         sheet.cell(r2, 7, sum_blur).alignment = centered
         sheet.cell(r2, 8, sum_cover).alignment = centered
-        sheet.cell(r2, 9, sum_undefined).alignment = centered
-        sheet.cell(r2, 10, sum_acc_str).alignment = centered
+        sheet.cell(r2, 9, sum_mistake).alignment = centered
+        sheet.cell(r2, 10, sum_undefined).alignment = centered
+        sheet.cell(r2, 11, sum_acc_str).alignment = centered
         sheet.cell(r2, 1).font = Font(bold=True)
-        for c in range(1, 11):
+        for c in range(1, 12):
             sheet.cell(r2, c).border = border
 
         # ---- seaborn 图表 ----
@@ -8811,6 +10361,7 @@ class ReviewSession:
             ("offset", "偏移"),
             ("blur", "模糊"),
             ("cover", "遮掩"),
+            ("mistake", "失误"),
             ("undefined", "未定义"),
         ]
 
@@ -8838,7 +10389,7 @@ class ReviewSession:
             # 浅色压暗后容易变成灰块，饱和度过低时补一点，保留状态色相
             return to_hex(hsv_to_rgb((hue, max(sat, 0.30), val)))
 
-        # 状态配色：checklist_chart.status_colors 按序覆盖（准确/不准确/偏移/模糊/遮掩/未定义），
+        # 状态配色：checklist_chart.status_colors 按序覆盖（准确/不准确/偏移/模糊/遮掩/失误/未定义），
         # 未配置的状态沿用内置配色，部分覆盖、非法颜色都不会影响出图
         overrides: dict[int, str] = {}
         for idx, raw in enumerate(chart_cfg.get("status_colors") or ()):
@@ -8858,8 +10409,8 @@ class ReviewSession:
             base_colors = [matplotlib.colors.to_hex(c) for c in sns.color_palette("deep", len(status_keys))]
         else:
             base_colors = ["#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B3", "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD"]
-        # 模糊/遮掩/未定义 常以窄条并排：改为深红—浅紫—深棕交替明暗，相邻层色差更明显
-        base_colors[3:6] = ["#C0392B", "#B39DDB", "#5D4037"]
+        # 模糊/遮掩/失误/未定义 常以窄条并排：深红—浅紫—深青—深棕交替明暗，相邻层色差更明显
+        base_colors[3:7] = ["#C0392B", "#B39DDB", "#00796B", "#5D4037"]
         # 颜色渐变：状态自下而上由淡到鲜艳（准确淡，越往上的偏移/遮掩越鲜艳）
         if color_gradient:
             n = len(status_keys)
@@ -9065,7 +10616,9 @@ class ReviewSession:
                 plt.close(fig)
 
             # 2) 饼图：合计行各状态占比（伪 3D 甜甜圈）
-            total_values = [sum_correct, sum_inacc, sum_offset, sum_blur, sum_cover, sum_undefined]
+            total_values = [
+                sum_correct, sum_inacc, sum_offset, sum_blur, sum_cover, sum_mistake, sum_undefined
+            ]
             pie_labels = [label for _, label in status_keys]
             pie_items = [
                 (label, value, colors[label])
@@ -9337,6 +10890,23 @@ class ReviewSession:
         self.image_index = image_index
         self._clamp_position()
 
+    # === patch-overlay-image-mode-coord ===
+    def _decorate_coord_scale(self, categories: list[dict[str, Any]]) -> None:
+        """给每个点位补 imageCoordScale（显示像素 / 标定坐标像素）。
+
+        default 模式底图被放大过，前端画标定点、取点、自动聚焦都要按这个比例换算；
+        其余模式为 1，保持原有行为。
+        """
+        scales = getattr(self, "overlay_coord_scales", None) or {}
+        for category in categories:
+            algo_type = str(category.get("algoType") or "")
+            for item in category.get("images") or []:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("imageName") or "")
+                item["imageCoordScale"] = float(scales.get((algo_type, name), 1.0) or 1.0)
+    # === /patch-overlay-image-mode-coord ===
+
     def state(self) -> dict[str, Any]:
         with self.lock:
             categories = self._current_categories()
@@ -9345,6 +10915,7 @@ class ReviewSession:
             self._decorate_detail_iou(categories)
             self._decorate_detail_recognition(categories)
             self._decorate_device_point_names(categories)
+            self._decorate_coord_scale(categories)
             return {
                 "package": self.input_package.name,
                 "categories": categories,
@@ -9370,14 +10941,18 @@ class ReviewSession:
                 "exportConfirmAbnormal": self.export_confirm_abnormal,
                 "webHotkeys": self.web_hotkeys,
                 "refPanelWidth": self.ref_panel_width,
-                "drawCalibByDefault": self.draw_calib_by_default,
+                # patch-overlay-calib-conflict: overlay 包一律从「原图+三框」起步，
+                # 否则 config 的 Draw_a_calibration_box_in_OpenCV=true 会让主图走
+                # calib_image，画面上只剩平台红框 + 蓝标定，看不到小识别框。
+                "drawCalibByDefault": self.draw_calib_by_default and self.detail_zip is None,
                 "abnormalHotkey": self.abnormal_hotkey,
                 # === patch-abnormal-type-hotkeys ===
-                # 偏移/模糊/遮掩 与「清空状态」的快捷键（authority.yaml 可配，默认 z/x/c 与空格）
+                # 偏移/模糊/遮掩/失误 与「清空状态」的快捷键（authority.yaml 可配，默认 z/x/c/v 与空格）
                 "abnormalHotkeys": {
                     "offset": self.abnormal_hotkey_offset,
                     "blur": self.abnormal_hotkey_blur,
                     "occlusion": self.abnormal_hotkey_occlusion,
+                    "mistake": self.abnormal_hotkey_mistake,
                     "clear": self.clear_status_hotkey,
                 },
                 # === /patch-abnormal-type-hotkeys ===
@@ -9386,6 +10961,24 @@ class ReviewSession:
                 "detailPointNameFallback": self.detail_zip is not None,
                 "deviceConfig": dict(self.device_config_info) if self.device_config_info else None,
                 # === /device-point-name-xlsx ===
+                # 无 detail_*.zip（即不含 orig_images）的原初压缩包：右侧不显示 map@50 与标定入口
+                "detailAvailable": bool(self.detail_records),
+                "detailRawAvailable": bool(
+                    self.detail_root is not None
+                    and (self.detail_root / "orig_images").is_dir()
+                ),
+                # === patch-annotation-overlay ===
+                # 含 detail_*.zip 的包：识别框渲染未完成前，前端禁止进入标注操作
+                "overlayEnabled": self.detail_zip is not None,
+                "overlayReady": bool(self.overlay_ready),
+                "overlayDone": int(self.overlay_done),
+                "overlayTotal": int(self.overlay_total),
+                # === patch-overlay-image-mode ===
+                # default=平台渲染图放大+黄框；overlay=原图+三层框；plain=无框
+                "imageMode": self.image_mode,
+                "imageZoom": float(self.image_zoom),
+                # === /patch-overlay-image-mode ===
+                # === /patch-annotation-overlay ===
             }
 
     def navigate(self, category_index: int, image_index: int) -> dict[str, Any]:
@@ -10297,6 +11890,11 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/calib_image/"):
             self.serve_calib_image(parsed.path)
             return
+        # === patch-annotation-overlay ===
+        if parsed.path.startswith("/api/overlay_image/"):
+            self.serve_overlay_image(parsed.path)
+            return
+        # === /patch-annotation-overlay ===
         if parsed.path.startswith("/image/"):
             self.serve_image(parsed.path)
             return
@@ -10381,6 +11979,43 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             
         _, buffer = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 92])
         payload = buffer.tobytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def serve_overlay_image(self, path: str) -> None:
+        parts = path.split("/")
+        if len(parts) != 5:
+            self.send_json({"error": "识别框图路径无效"}, HTTPStatus.BAD_REQUEST)
+            return
+        algo_type = unquote(parts[3])
+        image_name = unquote(parts[4])
+        if Path(algo_type).name != algo_type or Path(image_name).name != image_name:
+            self.send_json({"error": "识别框图路径无效"}, HTTPStatus.BAD_REQUEST)
+            return
+        session = self.server.workspace.session
+        if session is None:
+            self.send_json({"error": "当前没有可浏览的包"}, HTTPStatus.NOT_FOUND)
+            return
+        # patch-overlay-image-mode: ?mode=default|overlay|plain；?plain=1 仍兼容
+        plain = False
+        mode = None
+        try:
+            from urllib.parse import parse_qs, urlparse
+
+            query = parse_qs(urlparse(self.path).query)
+            plain = str((query.get("plain") or ["0"])[0]).lower() in ("1", "true", "yes", "on")
+            mode = str((query.get("mode") or [""])[0]).strip().lower() or None
+        except Exception:
+            plain = False
+            mode = None
+        payload = session.render_overlay(algo_type, image_name, plain, mode)
+        if payload is None:
+            self.send_json({"error": "图片不存在"}, HTTPStatus.NOT_FOUND)
+            return
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(payload)))
@@ -10867,6 +12502,7 @@ def run_interactive_mode(
         abnormal_hotkey_offset=abnormal_type_hotkeys["offset"],
         abnormal_hotkey_blur=abnormal_type_hotkeys["blur"],
         abnormal_hotkey_occlusion=abnormal_type_hotkeys["occlusion"],
+        abnormal_hotkey_mistake=abnormal_type_hotkeys["mistake"],
         clear_status_hotkey=abnormal_type_hotkeys["clear"],
         recheck_wrong_and_problem=recheck_wrong_and_problem,
         review_snapshot_enabled=review_snapshot_enabled,

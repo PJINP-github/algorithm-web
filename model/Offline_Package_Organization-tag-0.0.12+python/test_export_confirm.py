@@ -132,11 +132,18 @@ class ExportConfirmAbnormalTest(unittest.TestCase):
             self.assertFalse(session.state()["exportConfirmAbnormal"])
 
     def test_page_skips_warn_when_disabled(self) -> None:
-        """no 时前端不弹 [WARN:存在异常点位]，整段异常判定被开关包裹。"""
+        """no 时导出流程不弹 [WARN:存在异常点位]，整段异常判定被开关包裹。
+
+        该提示语另有「问题图片未选三状态」的即时提醒（与导出开关无关），
+        因此这里只校验 exportPackage() 内部：开关判断必须早于提示。
+        """
         self.assertIn("if (app.exportConfirmAbnormal) {", HTML_PAGE)
         self.assertIn('showNotice("[WARN:存在异常点位]"', HTML_PAGE)
-        gate_index = HTML_PAGE.index("if (app.exportConfirmAbnormal) {")
-        warn_index = HTML_PAGE.index('showNotice("[WARN:存在异常点位]"')
+        export_start = HTML_PAGE.index("async function exportPackage() {")
+        export_end = HTML_PAGE.index('$("topStats").addEventListener', export_start)
+        export_body = HTML_PAGE[export_start:export_end]
+        gate_index = export_body.index("if (app.exportConfirmAbnormal) {")
+        warn_index = export_body.index('showNotice("[WARN:存在异常点位]"')
         self.assertLess(gate_index, warn_index)
 
 

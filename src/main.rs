@@ -54,6 +54,8 @@ async fn main() {
             let _ = open_with_default_app(&browser_url);
         });
     }
+    // 后台预热目录选择框 DLL：首次点击「导入目录」也不必等 C# 编译
+    tokio::task::spawn_blocking(crate::handlers::workspace::warm_picker_cache);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),

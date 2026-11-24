@@ -20,6 +20,7 @@ from .data_loader import (
     load_rows,
     normalize_percent,
     to_int,
+    xlsx_contains_station,
 )
 from .image_generator import image_aspect_ratio, render_table_image
 
@@ -29,6 +30,12 @@ _TEMPLATE_PATH = _MODEL_ROOT / "model-aiglrithm.pptx"
 
 # 本地模式下的默认项目根目录（模型目录的上级的上级，即 .../model/<X>/ -> 项目根）
 _DEFAULT_PROJECT_ROOT = _MODEL_ROOT.parent.parent
+
+# 周报模型（Weekly-Report-Print）的实时数据目录，Rust 写入 sources/produced/weekly/<user>/work
+_WEEKLY_WORK_GLOBS = (
+    "sources/produced/weekly/{user}/work/result-2.xlsx",
+    "sources/produced/weekly/*/work/result-2.xlsx",
+)
 
 EMU_PER_PX = 9525  # 96 DPI
 
@@ -181,31 +188,94 @@ def _normalize_path(raw: Any, base: Path | None = None) -> Path | None:
     return _MODEL_ROOT / p
 
 
+def _glob_files(base: Path, pattern: str) -> list[Path]:
+    """按相对 project_root 的模式展开文件；绝对模式直接展开。"""
+    p = Path(pattern)
+    try:
+        if p.is_absolute():
+            return [q for q in p.parent.glob(p.name) if q.is_file()]
+        return [q for q in base.glob(pattern) if q.is_file()]
+    except (OSError, ValueError):
+        return []
+
+
+def _pick(candidates: list[Path], username: str = "") -> Path | None:
+    """优先当前登录用户的工作目录，其次修改时间最新。"""
+    if not candidates:
+        return None
+    own_marker = f"/{username}/work/" if username else ""
+
+    def sort_key(p: Path):
+        own = 0 if own_marker and own_marker in p.as_posix() else 1
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (own, -mtime)
+
+    return sorted(candidates, key=sort_key)[0]
+
+
+def _station_matched(paths: list[Path], station_name: str) -> list[Path]:
+    if not station_name:
+        return []
+    return [p for p in paths if xlsx_contains_station(str(p), station_name)]
+
+
 def _resolve_config_xlsx(
-    config: dict[str, Any], project_root: Path | None = None
+    config: dict[str, Any],
+    project_root: Path | None = None,
+    station_name: str = "",
 ) -> Path | None:
-    """从 config.yaml 的 xlsxway 中选出存在且修改时间最新的 xlsx。"""
+    """从 config.yaml 的 xlsxway 中选出可用 xlsx：站点匹配优先，其次修改时间最新。"""
     items = config.get("xlsxway") or []
     if isinstance(items, str):
         items = [items]
 
     base = project_root if project_root else _DEFAULT_PROJECT_ROOT
 
-    candidates: list[tuple[float, Path]] = []
+    candidates: list[Path] = []
     for raw in items:
         p = _normalize_path(raw, base)
         if p is None:
             continue
         try:
             if p.exists() and p.is_file():
-                candidates.append((p.stat().st_mtime, p))
+                candidates.append(p)
         except OSError:
             continue
 
     if not candidates:
         return None
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
+    return _pick(_station_matched(candidates, station_name) or candidates)
+
+
+def _resolve_source_xlsx(
+    config: dict[str, Any],
+    project_root: Path | None,
+    station_name: str = "",
+    username: str = "",
+) -> tuple[Path | None, str]:
+    """选出数据源：周报工作目录优先，config.xlsxway 兜底。"""
+    base = project_root if project_root else _DEFAULT_PROJECT_ROOT
+
+    work_files: list[Path] = []
+    for pattern in _WEEKLY_WORK_GLOBS:
+        for p in _glob_files(base, pattern.replace("{user}", username or "*")):
+            if p not in work_files:
+                work_files.append(p)
+
+    if work_files:
+        matched = _station_matched(work_files, station_name)
+        chosen = _pick(matched, username) or _pick(work_files, username)
+        if chosen is not None:
+            label = "站点匹配" if matched else "最新"
+            return chosen, f"周报工作目录（{label}）：{chosen}"
+
+    legacy = _resolve_config_xlsx(config, project_root, station_name)
+    if legacy is not None:
+        return legacy, f"config.xlsxway：{legacy}"
+    return None, ""
 
 
 # ---------------------------------------------------------------------------
@@ -833,7 +903,10 @@ def generate_from_request(request: dict[str, Any]) -> dict[str, Any]:
             raise FileNotFoundError(f"输入 xlsx 不存在：{xlsx_path}")
         source_label = f"导入文件：{xlsx_path}"
     else:
-        cfg_xlsx = _resolve_config_xlsx(config, project_root)
+        username = str((request.get("user") or {}).get("username") or "").strip()
+        cfg_xlsx, source_label = _resolve_source_xlsx(
+            config, project_root, station_name, username
+        )
         if cfg_xlsx is None:
             # 日志友好：列出配置里实际尝试过的候选路径
             tried = []
@@ -842,11 +915,13 @@ def generate_from_request(request: dict[str, Any]) -> dict[str, Any]:
                 if p is not None:
                     tried.append(str(p))
             raise FileNotFoundError(
-                "未上传 xlsx，且 config.yaml 的 xlsxway 中没有可用的 xlsx 文件；"
+                "未上传 xlsx，且未在 sources/produced/weekly/*/work 与 "
+                "config.yaml 的 xlsxway 中找到可用的 result-2.xlsx；"
                 f"已尝试：{tried}；project_root={project_root}"
             )
         xlsx_path = cfg_xlsx
-        source_label = f"config.xlsxway：{xlsx_path}"
+
+    print(f"[数据源] {source_label}")
 
     output_dir = Path(request["output_dir"])
 
@@ -866,14 +941,14 @@ def generate_local() -> int:
 
     print("=== 结项 PPT 生成（本地模式）===")
 
-    cfg_xlsx = _resolve_config_xlsx(config, project_root)
+    cfg_xlsx, auto_label = _resolve_source_xlsx(config, project_root)
     if cfg_xlsx is not None:
-        print(f"[config.xlsxway] 使用最新修改的文件：{cfg_xlsx}")
+        print(f"[自动选择] {auto_label}")
     else:
-        print("[config.xlsxway] 未找到可用 xlsx；请手动输入路径。")
+        print("[自动选择] 未找到可用 xlsx；请手动输入路径。")
 
     raw = input(
-        "请输入 xlsx 文件路径（可拖拽；留空则使用 config.yaml 中 xlsxway 的最新文件）："
+        "请输入 xlsx 文件路径（可拖拽；留空则使用自动选择的最新 result-2.xlsx）："
     ).strip().strip('"').strip("'")
 
     if raw:
@@ -884,10 +959,10 @@ def generate_local() -> int:
         source_label = f"手动导入：{xlsx_path}"
     else:
         if cfg_xlsx is None:
-            print("未提供路径，且 config.xlsxway 中没有可用文件，退出。")
+            print("未提供路径，且自动选择没有可用文件，退出。")
             return 1
         xlsx_path = cfg_xlsx
-        source_label = f"config.xlsxway：{xlsx_path}"
+        source_label = auto_label
 
     station_name = input("请输入站点名称（可只写前缀，如 马王风电场）：").strip()
     if not station_name:

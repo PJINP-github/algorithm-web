@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterable
 
+from .data_loader import format_cell
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -118,7 +120,7 @@ def render_table_image(
 
     display_rows: list[list[str]] = []
     for i, row in enumerate(sorted_rows, start=1):
-        line = [_fmt(row.get(c)) for c in _TABLE_COLUMNS]
+        line = [format_cell(c, row.get(c)) for c in _TABLE_COLUMNS]
         if show_index:
             line = [str(i)] + line
         display_rows.append(line)
@@ -172,7 +174,4 @@ def render_table_image(
     return output_path
 
 
-def _fmt(value: Any) -> str:
-    if value is None:
-        return "-"
-    return str(value)
+# 单元格展示文本统一由 data_loader.format_cell 生成，这里不再保留本地 _fmt

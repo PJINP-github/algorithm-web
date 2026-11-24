@@ -1862,49 +1862,69 @@ function truenoDirectoryControl() {
 }
 
 /* 本机「导入目录」：直接选目录并登记为就地推理目录（不复制、不上传）。
-   系统窗口不可用时可粘贴本机路径；远程访问才回退到浏览器上传。 */
+   系统窗口不可用时可粘贴本机路径；远程访问才回退到浏览器上传。
+   弹框请求与算法目录加载并行发起，点击后立即反馈，避免串行等待。 */
 async function pickTruenoDirectory() {
-    if (!state.truenoCatalog && !(await loadTruenoCatalog())) {
-        setStatus("读取算法目录失败，无法匹配算法 id。");
-        return;
+    const button = $("#trueno-directory-button");
+    if (button && button.dataset.busy === "1") return;
+    if (button) {
+        button.dataset.busy = "1";
+        button.disabled = true;
     }
-    const ids = truenoAbilityIds();
-    if (!ids.length) {
-        setStatus("算法目录为空，无法批量推理。");
-        return;
-    }
-    setStatus("请在弹出的窗口中选择批量推理目录（子文件夹名 = 算法类别）…");
-    let picked = await requestTruenoPick({});
-    if (picked.ok) {
-        applyLocalTruenoDirectory(picked.payload, ids);
-        return;
-    }
-    if (picked.cancelled) {
-        setStatus("已取消选择目录。");
-        return;
-    }
-    // 选择框弹不出来（如被策略拦截）：允许直接粘贴本机目录路径
-    const manual = window.prompt(
-        `${picked.message || "无法弹出系统目录选择框"}\n请输入本机目录的完整路径：`,
-        ""
-    );
-    if (manual && manual.trim()) {
-        picked = await requestTruenoPick({ path: manual.trim() });
+    setStatus("正在打开系统目录选择框…");
+    try {
+        const catalogReady = state.truenoCatalog
+            ? Promise.resolve(true)
+            : Promise.resolve(loadTruenoCatalog()).then(Boolean);
+        const results = await Promise.all([catalogReady, requestTruenoPick({})]);
+        const hasCatalog = results[0];
+        let picked = results[1];
+        if (!hasCatalog || !state.truenoCatalog) {
+            setStatus("读取算法目录失败，无法匹配算法 id。");
+            return;
+        }
+        const ids = truenoAbilityIds();
+        if (!ids.length) {
+            setStatus("算法目录为空，无法批量推理。");
+            return;
+        }
+        setStatus("请在弹出的窗口中选择批量推理目录（子文件夹名 = 算法类别）…");
         if (picked.ok) {
             applyLocalTruenoDirectory(picked.payload, ids);
             return;
         }
-        setStatus(picked.message || "目录不可用，请重新选择。");
-        return;
+        if (picked.cancelled) {
+            setStatus("已取消选择目录。");
+            return;
+        }
+        // 选择框弹不出来（如被策略拦截）：允许直接粘贴本机目录路径
+        const manual = window.prompt(
+            `${picked.message || "无法弹出系统目录选择框"}\n请输入本机目录的完整路径：`,
+            ""
+        );
+        if (manual && manual.trim()) {
+            picked = await requestTruenoPick({ path: manual.trim() });
+            if (picked.ok) {
+                applyLocalTruenoDirectory(picked.payload, ids);
+                return;
+            }
+            setStatus(picked.message || "目录不可用，请重新选择。");
+            return;
+        }
+        const fallback = $("#trueno-directory-fallback");
+        if (fallback) {
+            // 异步等待后程序化点击可能失去用户激活，改为把兜底按钮露出来让用户自己点
+            fallback.classList.remove("hidden");
+            setStatus(`${picked.message || "无法就地选择目录"}，请点击「选择目录」上传目录。`);
+            return;
+        }
+        setStatus(picked.message || "导入目录失败。");
+    } finally {
+        if (button) {
+            delete button.dataset.busy;
+            button.disabled = false;
+        }
     }
-    const fallback = $("#trueno-directory-fallback");
-    if (fallback) {
-        // 异步等待后程序化点击可能失去用户激活，改为把兜底按钮露出来让用户自己点
-        fallback.classList.remove("hidden");
-        setStatus(`${picked.message || "无法就地选择目录"}，请点击「选择目录」上传目录。`);
-        return;
-    }
-    setStatus(picked.message || "导入目录失败。");
 }
 
 async function requestTruenoPick(body) {

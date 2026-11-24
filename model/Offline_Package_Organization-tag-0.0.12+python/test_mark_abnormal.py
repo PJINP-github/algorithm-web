@@ -129,6 +129,16 @@ class MarkAbnormalTest(unittest.TestCase):
             self.assertNotIn("abnormal_type", items(session)[0])
             self.assertEqual(session.image_index, 0)
 
+    def test_mistake_reason_is_problem_image(self) -> None:
+        """第四个原因「失误」（人为操作失误）与其余三个完全同级：判定问题图片(3)。"""
+        with tempfile.TemporaryDirectory(prefix="mark_abnormal_") as temp_name:
+            session = build_session(Path(temp_name))
+            session.mark_abnormal("algo", 0, "失误", advance=True, audit_status=3)
+            first = items(session)[0]
+            self.assertEqual(first["auditStatus"], 3)
+            self.assertEqual(first["abnormal_type"], "失误")
+            self.assertEqual(session.image_index, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

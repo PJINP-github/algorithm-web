@@ -1953,11 +1953,58 @@ fn count_batch_images(directory: &Path, cap: usize) -> usize {
 ///
 /// 不用 WinForms 的 FolderBrowserDialog：那是 XP 时代的老式树形对话框，观感与导航都很旧。
 /// C# 代码保持纯 ASCII，中文标题由 PowerShell 侧传入，避免源码编码问题。
+///
+/// 性能：源码预编译成 DLL 缓存在临时目录，点击时只做 `Add-Type -Path` 加载，
+/// 省掉每次约 1-2s 的编译开销；缓存失效时才回退到现场编译。
 fn pick_directory_native(title: &str) -> Result<PathBuf, String> {
     if !cfg!(target_os = "windows") {
         return Err("当前系统不支持弹出系统目录选择框，请使用「选择目录」上传".to_owned());
     }
-    let code = r#"
+    // 优先用预编译 DLL（服务启动已预热）：省掉每次约 1-2s 的 Add-Type 编译
+    let script = match ensure_picker_dll() {
+        Ok(dll) => picker_script_cached(&dll, title),
+        Err(_) => picker_script_inline(title),
+    };
+
+    // 落成带 BOM 的 .ps1：Windows PowerShell 5.1 才能正确读中文标题
+    let script_path = std::env::temp_dir().join(format!("aw_pick_dir_{}.ps1", std::process::id()));
+    write_bom_script(&script_path, &script)?;
+
+    let output = Command::new("powershell")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .stdin(Stdio::null())
+        .output();
+    let _ = fs::remove_file(&script_path);
+    let output = output.map_err(|error| format!("调用系统目录选择框失败：{error}"))?;
+
+    let picked = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if picked.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if stderr.is_empty() {
+            return Err("已取消选择目录".to_owned());
+        }
+        return Err(format!("系统目录选择框失败：{stderr}"));
+    }
+    let path = PathBuf::from(plain_windows_path(Path::new(&picked)));
+    if !path.is_dir() {
+        return Err("所选目录已不存在".to_owned());
+    }
+    Ok(path)
+}
+
+/// 目录选择框的 C# 源码（纯 ASCII）。抽成常量便于预编译成 DLL 复用。
+const PICKER_CSHARP: &str = r#"
 using System;
 using System.Runtime.InteropServices;
 
@@ -2035,8 +2082,122 @@ public static class ModernFolderPicker
     }
 }
 "#;
-    // 不用 format!：C# 里的花括号会成为格式占位符，改用占位替换
+
+/// 选择框 DLL 缓存目录：跨进程复用，服务重启后依然命中。
+fn picker_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("algorithmweb_picker")
+}
+
+fn picker_dll_path() -> PathBuf {
+    picker_cache_dir().join("ModernFolderPicker.dll")
+}
+
+fn is_ready_dll(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.len() > 4096)
+        .unwrap_or(false)
+}
+
+fn write_bom_script(path: &Path, script: &str) -> Result<(), String> {
+    let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
+    bytes.extend_from_slice(script.as_bytes());
+    fs::write(path, bytes).map_err(|error| format!("写入选择框脚本失败：{error}"))
+}
+
+/// 服务启动时的后台预热：把 C# 源码预编译成 DLL，首次点击也不必等待编译。
+pub fn warm_picker_cache() {
+    let _ = ensure_picker_dll();
+}
+
+/// 确保选择框 DLL 可用：命中磁盘缓存直接返回，否则编译一次并落盘。
+fn ensure_picker_dll() -> Result<PathBuf, String> {
+    static CACHED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = CACHED.get() {
+        return Ok(path.clone());
+    }
+    let target = picker_dll_path();
+    if is_ready_dll(&target) {
+        let _ = CACHED.set(target.clone());
+        return Ok(target);
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("创建选择框缓存目录失败：{error}"))?;
+    }
+    // 先编译到临时文件再改名，避免并发点击时互相写坏同一份 DLL
+    let staging = target.with_file_name(format!(
+        "ModernFolderPicker-{}-{}.dll",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_millis())
+            .unwrap_or(0)
+    ));
     let script = r#"$ErrorActionPreference = 'Stop'
+$source = @'
+__CODE__
+'@
+Add-Type -TypeDefinition $source -Language CSharp -OutputAssembly '__DLL__' -OutputType Library
+"#
+    .replace("__CODE__", PICKER_CSHARP)
+    .replace("__DLL__", &staging.to_string_lossy().replace('\'', "''"));
+    let script_path = std::env::temp_dir().join(format!("aw_pick_build_{}.ps1", std::process::id()));
+    write_bom_script(&script_path, &script)?;
+    let output = Command::new("powershell")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .stdin(Stdio::null())
+        .output();
+    let _ = fs::remove_file(&script_path);
+    let output = output.map_err(|error| format!("预编译目录选择框失败：{error}"))?;
+    if !is_ready_dll(&staging) {
+        let _ = fs::remove_file(&staging);
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(format!("预编译目录选择框失败：{stderr}"));
+    }
+    match fs::rename(&staging, &target) {
+        Ok(()) => {}
+        // 并发编译时目标已被其它线程写好，结果等价，丢弃本次产物即可
+        Err(_) if is_ready_dll(&target) => {
+            let _ = fs::remove_file(&staging);
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&staging);
+            return Err(format!("保存选择框缓存失败：{error}"));
+        }
+    }
+    let _ = CACHED.set(target.clone());
+    Ok(target)
+}
+
+/// 命中缓存时的脚本：只加载 DLL，不再编译。
+fn picker_script_cached(dll: &Path, title: &str) -> String {
+    let dll_literal = dll.to_string_lossy().replace('\'', "''");
+    let title_literal = title.replace('\'', "''");
+    format!(
+        "$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -Path '{dll}'
+$picked = [ModernFolderPicker]::Pick('{title}')
+if ($picked) {{ [Console]::Out.Write($picked) }}
+",
+        dll = dll_literal,
+        title = title_literal,
+    )
+}
+
+/// 缓存不可用时的兜底脚本：现场 Add-Type 编译（较慢，但保证功能不中断）。
+fn picker_script_inline(title: &str) -> String {
+    r#"$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $source = @'
 __CODE__
@@ -2045,42 +2206,8 @@ Add-Type -TypeDefinition $source -Language CSharp
 $picked = [ModernFolderPicker]::Pick('__TITLE__')
 if ($picked) { [Console]::Out.Write($picked) }
 "#
-    .replace("__CODE__", code)
-    .replace("__TITLE__", &title.replace('\'', "''"));
-
-    // 落成带 BOM 的 .ps1：Windows PowerShell 5.1 才能正确读中文标题
-    let script_path = std::env::temp_dir().join(format!("aw_pick_dir_{}.ps1", std::process::id()));
-    let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
-    bytes.extend_from_slice(script.as_bytes());
-    fs::write(&script_path, bytes).map_err(|error| format!("写入选择框脚本失败：{error}"))?;
-
-    let output = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-STA",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&script_path)
-        .stdin(Stdio::null())
-        .output();
-    let _ = fs::remove_file(&script_path);
-    let output = output.map_err(|error| format!("调用系统目录选择框失败：{error}"))?;
-
-    let picked = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if picked.is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if stderr.is_empty() {
-            return Err("已取消选择目录".to_owned());
-        }
-        return Err(format!("系统目录选择框失败：{stderr}"));
-    }
-    let path = PathBuf::from(plain_windows_path(Path::new(&picked)));
-    if !path.is_dir() {
-        return Err("所选目录已不存在".to_owned());
-    }
-    Ok(path)
+    .replace("__CODE__", PICKER_CSHARP)
+    .replace("__TITLE__", &title.replace('\'', "''"))
 }
 
 #[derive(Default, serde::Deserialize)]

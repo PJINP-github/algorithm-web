@@ -109,7 +109,7 @@ class AbnormalHotkeyConfigTest(unittest.TestCase):
             hotkeys = load_authority_abnormal_type_hotkeys(model_root)
             self.assertEqual(
                 hotkeys,
-                {"offset": "z", "blur": "x", "occlusion": "c", "clear": " "},
+                {"offset": "z", "blur": "x", "occlusion": "c", "mistake": "v", "clear": " "},
             )
 
     def test_custom_values_and_aliases(self) -> None:
@@ -164,7 +164,7 @@ class AbnormalHotkeySessionTest(unittest.TestCase):
             )
             self.assertEqual(
                 session.state()["abnormalHotkeys"],
-                {"offset": "1", "blur": "2", "occlusion": "3", "clear": ""},
+                {"offset": "1", "blur": "2", "occlusion": "3", "mistake": "v", "clear": ""},
             )
 
     def test_options_default_values(self) -> None:
@@ -174,6 +174,7 @@ class AbnormalHotkeySessionTest(unittest.TestCase):
             self.assertEqual(options.abnormal_hotkey_offset, "z")
             self.assertEqual(options.abnormal_hotkey_blur, "x")
             self.assertEqual(options.abnormal_hotkey_occlusion, "c")
+            self.assertEqual(options.abnormal_hotkey_mistake, "v")
             self.assertEqual(options.clear_status_hotkey, " ")
 
     def test_clear_status_resets_to_unmarked(self) -> None:

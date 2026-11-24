@@ -60,15 +60,15 @@ skip_content_dirs:
   - model/Weekly-Report-Print-tag-0.0.8+python/date_review/0Work
   - model/Weekly-Report-Print-tag-0.0.8+python/date_review/development
   - model/Weekly-Report-Print-tag-0.0.8+python/date_review/output
-  - model/Project_Closing_PPT-tag0.0.1+python
+  # - model/Project_Closing_PPT-tag0.0.1+python
   - model/Model-Annotation-tag-0.1.1+python
   - model/Model_Descriptor_Updater-tag0.0.1+python
   - model/Log_Review-tag-0.0.1+python
   - model/Image_filtering_processing-tag0.0.1+python
   - tools                      # ← 新增
   - model/Weekly-Summary-Print-tag-0.0.1+python
-  - model/Weekly-Report-Print-tag-0.0.8+python
-  # - model/Offline_Package_Organization-tag-0.0.12+python
+  # - model/Weekly-Report-Print-tag-0.0.8+python
+  - model/Offline_Package_Organization-tag-0.0.12+python
   - model/trueno3_src-master-0.0.10  
   
 # ---------- 精细控制（可选） ----------

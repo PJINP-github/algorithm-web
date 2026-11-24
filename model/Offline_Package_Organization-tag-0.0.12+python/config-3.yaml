@@ -120,12 +120,88 @@ default_zoom: 1
 # 是否默认使用 OpenCV 绘制的标定框图，true 为默认显示标定图，false 为默认原图。
 Draw_a_calibration_box_in_OpenCV: false
 # === /patch-draw-calib-default ===
+
+# === patch-overlay-image-mode ===
+# 标注页主图模式（仅对含 detail_*.zip 的离线包生效）：
+#   default —— 底图用 image_result_*.zip 的平台渲染图，放大后叠加黄色小目标框
+#   overlay —— 底图用 detail 包内原图，叠加小目标框 + 推理大框 + 标定框（默认）
+#   plain   —— 同 default 底图，但不画任何识别框
+Annotation_Image_Mode: overlay
+# default 模式的放大倍数（1 = 不放大）；底图与框一起放大，坐标不变形。
+Annotation_Image_Zoom: 1.5
+# default 模式输出图的最大宽度（像素），用于控制内存占用与图片体积。
+Annotation_Image_Max_Width: 2880
+# === /patch-overlay-image-mode ===
+
+# === patch-overlay-label-font ===
+# 小目标黄框的文字字号：字号 = 图宽 × (框宽/图宽) × 该系数，再受下面最小/最大值限制。
+# 框越小字号越小，避免黄字过大遮蔽图像里要看的设备。
+Annotation_Label_Font_Scale: 0.7
+Annotation_Label_Font_Min: 12
+Annotation_Label_Font_Max: 36
+# === /patch-overlay-label-font ===
+
 # === patch-calib-box-color ===
 # 标注页标定框（OpenCV 绘制）颜色：blue / green / red / yellow / purple，或 #RRGGBB。
 calib_box_color: "#1F84DD"
 # 标定框线宽（像素）。
 calib_box_thickness: 2
 # === /patch-calib-box-color ===
+
+# === patch-gray-problem-image ===
+# 黑白图片自动判定（CV 分析，与 recognition 无关）。
+# 启用后：底图基本无彩色的点位（含「底图黑白、只有平台画的红/绿色推理框」）
+# 直接判为「问题图片」并已确认，同时排到该类别需要人工判定的顺序之后，
+# 且不做 ONNX 推理、不画识别框，避免人工浪费精力。
+# 人工已判定「对/错」的点位不会被覆盖，只把仍未判定的置为「问题图片」。
+# 底图来源：带 detail_*.zip 用 detail 内原图，不带则用 image_result_*.zip 平台图。
+# 判定：剔除红/绿框线后，画面几乎全部无彩（gray_ratio 高）+ 没有成片/明显的彩色
+# （strong_ratio、high_chroma_ratio 都很低）→ 才判为「黑白问题图片」。
+# 严格模式（宁可漏检，不可误判）：画面里只要有成片的彩色——黄色铭牌、红/橙指示灯排、
+# 亮蓝 LCD 屏、彩色按钮——就按正常彩色图走原流程，哪怕这些彩色只占 1%~2% 面积。
+gray_problem_image:
+  enabled: false
+  # chroma(=max(R,G,B)-min(R,G,B)) <= 该值，视作无彩（黑白）像素
+  chroma_tolerance: 18
+  # 无彩像素占（剔除红/绿推理框后）的比例下限：画面几乎全部灰白
+  gray_ratio: 0.92
+  # chroma >= 该值才算「有彩」；低于它的只是轻微偏色，不当彩色看
+  strong_chroma: 40
+  # 「有彩」像素占比上限：超过 1% 说明画面里已有成片彩色，按正常彩色图处理
+  max_strong_ratio: 0.01
+  # chroma >= 该值才算「明显彩色」（铭牌黄、指示灯亮、亮屏蓝）
+  high_chroma: 60
+  # 「明显彩色」像素占比上限：0.03%（640 边长约 69 像素）
+  # 真黑白图只剩 JPEG 色度噪声（实测 0%~0.04%）；
+  # 灰白柜体上带一块黄色铭牌/一排红灯就到 0.1% 以上，按正常彩色图处理
+  max_high_chroma_ratio: 0.0003
+  # 成片彩色检测：对红/绿像素先腐蚀 solid_erode 次，滤掉平台推理框的细线（2~4 像素宽），
+  # 剩下的就是实心彩色块（红色按钮、指示灯、黄色铭牌）
+  solid_erode: 3
+  # 成片彩色块占比上限：0.002%（640 边长约 5 像素）——等同于「画面里不允许有成片彩色」。
+  # 真黑白图实测 0%；灰白柜体 + 三个红按钮的正常彩照约 0.7%，按正常彩色图处理
+  max_solid_ratio: 0.00002
+  # 红/绿（推理框）像素占比上限，超过说明本身就是彩色图
+  max_box_ratio: 0.25
+  # 分析前缩放的最长边（像素），越小越快
+  analysis_side: 640
+  # 只对这些算法类别生效（白名单）；留空 [] 表示全部类别都适用。
+  # 支持 * 通配，例如 light_* 表示全部 light 开头的类别。
+  # 未列出的类别一律走原有流程：不做黑白分析、不判问题图片、正常推理与画框。
+  include_algo_types:
+    - light_pgdzsd_mn
+    - light_pgxzsd_mn
+    - meter_digital_dlb
+    - meter_digital_blqgl
+    - meter_digital_dyb
+    - meter_digital_ylb
+    - meter_kgg_envTemp
+    - meter_kgg_envHum
+    - meter_digital_xl_lastA
+    - meter_digital_xl_times
+  # 额外排除的类别（优先级高于白名单，一般留空）。
+  exclude_algo_types: []
+# === /patch-gray-problem-image ===
 
 # Web 是否显示“按时点击”按钮和 ms 下拉框。
 # 只有 yes 才显示；其他值都会隐藏且禁用，避免客户看到。
@@ -436,6 +512,7 @@ solution_optional:
   - 1.图片存在模糊等影响识别因素 2.轻度模糊可以尝试重新采集，解决稍微模糊时的识别准确率，但是最好直接解决模糊问题，避免偶发性无法捕获图像目标
   - 1.偏移，想办法调整角度，尽可能正面面对识别对象 2.重新标定 3.仍无法识别再采集图片重新训练，但识别效果因为角度不好，缺失识别对象可能识别效果不好
   - 1.摄像头聚焦不清、遮掩或显示屏不显示又或黑白等图片内无识别对象性质问题，需要现场及时处理
+  - 1.现场存在人为操作失误（误动云台/预置位、碰动设备或柜门等） 2.核实并恢复设备与预置位原状态，规范现场操作后重新识别验证，必要时重新采集图片
   - 1.距离过远，需要识别对象占据图像80%以上大小，避免过小无法捕获识别对象或识别条件等算法识别必要因素
   - 1.系统偶发性异常或算法并发数不够、需要重新预置位验证
   - 1.优先更新最新算法模型，用于验证，无效后再采集针对优化
@@ -485,8 +562,8 @@ inference:
   confidence_threshold: 0.35
   nms_threshold: 0.45
   input_size: 512
-  # 是否在渲染图上画框 / 画 recognition 文字
-  draw_boxes: false
+  # 是否在渲染图上绘制检测框（框线）；false 只隐藏框线，recognition / 点位名仍会绘制
+  draw_boxes: true
   draw_recognition: true
   draw_pointName: true
   # 点位名称绘制位置：
@@ -526,16 +603,19 @@ mode2_box_color: "#1F84DD"
 mode2_box_thickness: 5
 
 # === patch-checklist-image-compress ===
-# 清单.xlsx 中嵌入图片（原图、推理图）的压缩设置。
-# 仅对 mode2 导出的清单.xlsx 生效；classic 样式不嵌入原图/推理图，不受影响。
+# 清单.xlsx 中嵌入图片（原图、推理图 / 问题图片）的压缩设置。
+# mode2（审核报告）与 classic（核算报告）两种清单都按此配置处理。
 checklist_image_compress:
-  # 1. 是否采用压缩：true=启用压缩（推荐），false=保留原图嵌入（体积更大但画质原样）
+  # 1. 是否采用压缩：true=按下方规则处理，false=直接嵌入原图（体积最大，画质原样）
   enabled: true
-  # 2. 压缩算法：当前支持 jpeg（Excel 兼容性最好，其它取值会回退到 jpeg）
+  # 2. 嵌入格式：png=无损压缩（画质无损，推荐）/ jpeg、webp=有损压缩
+  format: png
+  # 3. 无损压缩级别 0-9（仅 format=png 生效）：越大体积越小、写入越慢，6 为体积/速度平衡点
+  compress_level: 6
+  # 4.（兼容旧配置）有损压缩算法与质量：仅当 format=jpeg/webp 时生效
   algorithm: jpeg
-  # 3. 压缩程度：1-100，数字越大质量越高、体积越大；建议 70-90
   quality: 82
-  # 附加：最大边长（像素），超过则先等比缩放；Excel 单元格仅按固定尺寸显示，1600 已足够
+  # 5. 最大边长（像素），超过则先等比缩放；Excel 单元格仅按固定尺寸显示，1600 已足够
   max_side: 1600
 # === /patch-checklist-image-compress ===
 
@@ -569,9 +649,9 @@ checklist_chart:
   bar_background: panel
   bar_background_color: "#EAEAF2"
   bar_grid_color: "#FFFFFF"
-  # 各状态颜色（堆叠直方图与饼图共用），顺序固定：准确/不准确/偏移/模糊/遮掩/未定义
+  # 各状态颜色（堆叠直方图与饼图共用），顺序固定：准确/不准确/偏移/模糊/遮掩/失误/未定义
   # 可只写前几项，未写的状态沿用内置配色；写全后 color_gradient 不再生效（所见即配置）
-  status_colors: ["#3591CF", "#9C3612", "#EB3F00", "#57857F", "#B6A1DC", "#DDB6A2"]
+  status_colors: ["#3591CF", "#9C3612", "#EB3F00", "#57857F", "#B6A1DC", "#00796B", "#DDB6A2"]
   # 图片尺寸（宽, 高）
   bar_figsize: [11, 6.5]
   pie_figsize: [8.5, 6.5]
