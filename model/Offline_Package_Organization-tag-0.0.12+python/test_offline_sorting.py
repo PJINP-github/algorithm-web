@@ -93,9 +93,11 @@ def _build_detail_package(root: Path, detail_records: dict, names: list[str]) ->
 
 
 class ExportKeepsDetailTest(unittest.TestCase):
-    """导出后仍保留 detail_*.zip，已审核包再生成清单时识别结果不回落成 ok。"""
+    """export_keep_detail_zip 开关：默认不保留 detail_*.zip，yes 时原样带出。"""
 
-    def _exported(self, root: Path, package: Path) -> tuple[Path, ReviewSession]:
+    def _exported(
+        self, root: Path, package: Path, *, keep_detail: bool
+    ) -> tuple[Path, ReviewSession]:
         session = ReviewSession(
             package,
             root / "out",
@@ -113,21 +115,43 @@ class ExportKeepsDetailTest(unittest.TestCase):
             source_accuracy_root=session.accuracy_root,
             source_image_root=session.image_root,
             detail_records=session.detail_records,
+            keep_detail=keep_detail,
         )
         return exported, session
 
-    def test_detail_zip_survives_export(self) -> None:
+    def _build(self, root: Path) -> Path:
+        return _build_detail_package(
+            root,
+            {
+                "algo|a1.jpg": {"algo_type": "algo", "result_text": "第1个目标:红灯亮"},
+                "algo|a2.jpg": {"algo_type": "algo", "result_text": "第1个目标:灯灭"},
+            },
+            ["a1.jpg", "a2.jpg"],
+        )
+
+    def test_detail_zip_dropped_by_default(self) -> None:
+        """默认：导出包只有 accuracy_/image_result_ 两个内层 ZIP，不带 detail。"""
         with tempfile.TemporaryDirectory(prefix="offline_detail_export_") as temp_name:
             root = Path(temp_name)
-            package = _build_detail_package(
-                root,
-                {
-                    "algo|a1.jpg": {"algo_type": "algo", "result_text": "第1个目标:红灯亮"},
-                    "algo|a2.jpg": {"algo_type": "algo", "result_text": "第1个目标:灯灭"},
-                },
-                ["a1.jpg", "a2.jpg"],
+            exported, _ = self._exported(root, self._build(root), keep_detail=False)
+            names = zipfile.ZipFile(exported).namelist()
+            self.assertFalse(any(name.startswith("detail_") for name in names), names)
+            self.assertEqual(len(names), 2, names)
+
+            reopened = ReviewSession(
+                exported,
+                root / "out2",
+                root / "sess2",
+                **_detail_options(exported).session_kwargs(),
             )
-            exported, _ = self._exported(root, package)
+            self.assertFalse(reopened.detail_records)
+
+    def test_detail_zip_survives_export_when_enabled(self) -> None:
+        """config 里开 yes（keep_detail=True）：detail 包原样带出，重开仍能读到 result_text。"""
+        with tempfile.TemporaryDirectory(prefix="offline_detail_keep_") as temp_name:
+            root = Path(temp_name)
+            package = self._build(root)
+            exported, _ = self._exported(root, package, keep_detail=True)
             names = zipfile.ZipFile(exported).namelist()
             self.assertTrue(any(name.startswith("detail_") for name in names), names)
             self.assertEqual(len(names), 3, names)

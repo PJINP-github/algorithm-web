@@ -156,6 +156,85 @@ class HistoryMatchTest(unittest.TestCase):
         )
         self.assertEqual(self.db.apply_to_accuracy(accuracy), 0)
 
+    # === patch-history-detail-key ===
+    def test_strict_mode_releases_placeholder_history(self) -> None:
+        """历史库存的是占位值 ok（旧口径），结果已变 → detail 包必须放开到未标注。"""
+        self.db.upsert("E2026070071-007", "mx-00005", "ok", 1)
+        accuracy = build_accuracy(
+            "E2026070071-007",
+            [{"pointCode": "mx-00005", "imageName": "a.jpg", "recognition": "ok", "auditStatus": 0}],
+        )
+        applied = self.db.apply_to_accuracy(
+            accuracy,
+            recognition_variants=lambda algo, item: ["第1个目标:无压板"],
+            strict_key=True,
+        )
+        self.assertEqual(applied, 0)
+        self.assertEqual(accuracy["data"]["statistic"][0]["imagesData"][0]["auditStatus"], 0)
+
+    def test_strict_mode_matches_detail_text_after_prefix_strip(self) -> None:
+        """库里存「无压板」，当前 detail 是「第1个目标:无压板」→ 命中。"""
+        self.db.upsert("E2026070071-007", "mx-00005", "无压板", 1)
+        accuracy = build_accuracy(
+            "E2026070071-007",
+            [{"pointCode": "mx-00005", "imageName": "a.jpg", "recognition": "ok", "auditStatus": 0}],
+        )
+        applied = self.db.apply_to_accuracy(
+            accuracy,
+            recognition_variants=lambda algo, item: ["第1个目标:无压板"],
+            strict_key=True,
+        )
+        self.assertEqual(applied, 1)
+
+    def test_strict_mode_without_detail_text_not_reused(self) -> None:
+        """detail 里查不到文本时不得回落到 accuracy 的 ok。"""
+        self.db.upsert("E2026070071-007", "mx-00005", "ok", 1)
+        accuracy = build_accuracy(
+            "E2026070071-007",
+            [{"pointCode": "mx-00005", "imageName": "a.jpg", "recognition": "ok", "auditStatus": 0}],
+        )
+        applied = self.db.apply_to_accuracy(
+            accuracy,
+            recognition_variants=lambda algo, item: [],
+            strict_key=True,
+        )
+        self.assertEqual(applied, 0)
+
+    def test_store_recognition_drops_free_prefixes(self) -> None:
+        """写入历史库前去掉「第x个目标:」「x.」，多目标逐段处理。"""
+        accuracy = build_accuracy(
+            "E2026070071-007",
+            [
+                {"pointCode": "mx-00005", "imageName": "a.jpg", "recognition": "ok", "auditStatus": 1},
+                {"pointCode": "mx-00006", "imageName": "b.jpg", "recognition": "ok", "auditStatus": 1},
+            ],
+        )
+        texts = {
+            "a.jpg": "第1个目标:无压板, 第2个目标:柜门关闭",
+            "b.jpg": "1.合闸",
+        }
+        saved = self.db.upsert_marked_accuracy(
+            accuracy,
+            recognition_resolver=lambda algo, item: texts[str(item.get("imageName"))],
+        )
+        self.assertEqual(saved, 2)
+        self.assertEqual(self.db.get("E2026070071-007", "mx-00005").recognition, "无压板, 柜门关闭")
+        self.assertEqual(self.db.get("E2026070071-007", "mx-00006").recognition, "合闸")
+
+    def test_store_skips_points_without_detail_text(self) -> None:
+        """拿不到 detail 文本的点位不写库，避免存进占位值污染下一轮匹配。"""
+        accuracy = build_accuracy(
+            "E2026070071-007",
+            [{"pointCode": "mx-00005", "imageName": "a.jpg", "recognition": "ok", "auditStatus": 1}],
+        )
+        saved = self.db.upsert_marked_accuracy(
+            accuracy,
+            recognition_resolver=lambda algo, item: "",
+        )
+        self.assertEqual(saved, 0)
+        self.assertIsNone(self.db.get("E2026070071-007", "mx-00005"))
+    # === /patch-history-detail-key ===
+
 
 if __name__ == "__main__":
     unittest.main()

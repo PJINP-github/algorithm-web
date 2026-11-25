@@ -9,6 +9,10 @@ model:
       - 标注方案对比
       - 限本站使用
       - 全量替换
+      - 其余项目勿用
+      - 新模型
+      - 项目勿用
+      - 仅保留
     case_sensitive: false
     max_rows_to_check: 10
   category_match:
@@ -29,6 +33,8 @@ task_filter:
         - 勿使用
         - 标注方案对比
         - 全量替换
+        - 外观测试图
+        - 数据测试
       mode: contains
       case_sensitive: false
 

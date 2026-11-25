@@ -216,6 +216,11 @@ show_mark_all_correct: yes
 # no ：不弹提示、不做冷却，点击「导出压缩」直接导出。
 export_confirm_abnormal: yes
 
+# 导出包（模式 1/M、2/H）是否保留 detail_*.zip。
+# no ：默认不保留。导出时 recognition 已按历史库/detail 文本回填到 accuracy.json，下游不再依赖 detail 包。
+# yes：原样把 detail_*.zip 一起带出（需要保留录入详情时开启）。
+export_keep_detail_zip: no
+
 # 辅助原图包 orig_images-*.zip 的导出范围（只有含 detail_*.zip 的包才会生成）：
 # 0 = 只导出判定为「错」(auditStatus=2) 的点位（默认）
 # 1 = 只导出判定为「问题图片」(auditStatus=3) 的点位，含偏移/模糊/遮掩三对象标记

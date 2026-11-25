@@ -22,10 +22,14 @@ from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from annotation_db import AnnotationDatabase, find_metadata_value
+from annotation_db import (
+    AnnotationDatabase,
+    find_metadata_value,
+    normalize_recognition_for_store,
+)
 from rebuild_sources import TestCodePackageRejected
 
 
@@ -1209,6 +1213,9 @@ SHOW_MARK_SAME_RECOGNITION_KEY = "show_mark_same_recognition"
 # 导出前是否校验“存在异常点位”：yes=首次点击只提示（3s 倒计时）、15s 内二次点击才导出；
 # no=不做任何提示与冷却，点击「导出压缩」直接导出。
 EXPORT_CONFIRM_ABNORMAL_KEY = "export_confirm_abnormal"
+# 导出包（模式 1/M、2/H）是否保留 detail_*.zip：
+# 默认 no（不保留）；只有显式写 yes 才把录入用的 detail 包一起带出。
+EXPORT_KEEP_DETAIL_ZIP_KEY = "export_keep_detail_zip"
 # 辅助原图包 orig_images-*.zip 的导出范围：
 # 0=只导出判定为「错」的点位（默认）  1=只导出判定为「问题图片」的点位（含偏移/模糊/遮掩三对象）
 # 2=两者都导出
@@ -7202,6 +7209,53 @@ def reviewed_output_stem(input_package: Path) -> str:
     return input_package.stem.replace("未审核", "")
 
 
+# === patch-export-name-limit ===
+# 导出压缩包命名前的收敛（Windows 路径/可读性）：先把纯数字段整段去掉，
+# 这样仍然超过 30 个字符时，只保留第一组连续中文。
+EXPORT_NAME_LIMIT = 30
+# 纯数字段：19 / 20261124153159 / 202611240609~202611241141 / 2026.11.24
+_NUMERIC_SEGMENT_RE = re.compile(r"^[\d０-９]+(?:[~～\-—.．:/][\d０-９]+)*$")
+
+
+def _is_numeric_segment(segment: str) -> bool:
+    text = str(segment or "").strip()
+    return bool(text) and bool(_NUMERIC_SEGMENT_RE.match(text))
+
+
+def _first_cjk_run(text: str) -> str:
+    match = re.search(r"[\u4e00-\u9fff]+", str(text or ""))
+    return match.group(0) if match else ""
+
+
+def limit_export_stem(stem: str, limit: int = EXPORT_NAME_LIMIT) -> str:
+    """导出名收敛：去纯数字段 → 仍超长则只留首组中文。
+
+    例（limit=30）：
+      「19_宁夏京能红墩子光伏站_202611240609~202611241141_巡视-离线包_m_20261124115041」
+        → 「宁夏京能红墩子光伏站_巡视-离线包_m」
+      「20250506115655_闵村光伏_algo_tool离线包_m_20261124153159」
+        → 「闵村光伏_algo_tool离线包_m」
+      「19_宁夏京能红墩子光伏站_啊撒旦飞洒发顺丰1_巡视-离线_m_阿道夫…」
+        → 「宁夏京能红墩子光伏站」
+    去完纯数字段为空（名字本身全是数字）时保留原名，不做清空。
+    """
+    text = str(stem or "").strip()
+    if not text:
+        return text
+    parts = [part for part in re.split(r"_+", text) if part.strip()]
+    kept = [part for part in parts if not _is_numeric_segment(part)]
+    cleaned = "_".join(kept).strip("_- .")
+    if not cleaned:
+        # 整个名字都是数字段：只在超长时截断，避免产出一个空名字
+        return text[:limit].rstrip("_- .") or text
+    if len(cleaned) > limit:
+        cjk = _first_cjk_run(cleaned) or _first_cjk_run(text)
+        # 首组中文本身也可能超长（整段中文站名），再按上限截一次
+        cleaned = (cjk or cleaned)[:limit].rstrip("_- .") or cleaned[:limit]
+    return cleaned
+# === /patch-export-name-limit ===
+
+
 def attachment_output_stem(input_package: Path) -> str:
     text = reviewed_output_stem(input_package)
     text = re.sub(r"^\d+[_-]", "", text)
@@ -7341,6 +7395,52 @@ def all_marked(accuracy: dict[str, Any]) -> bool:
     return bool(categories) and all(item["auditStatus"] != 0 for category in categories for item in category["images"])
 
 
+# === patch-export-refresh-time ===
+def export_time_fields(moment: datetime) -> dict[str, str]:
+    """导出包内时间字段的统一取值（与导出批次同一秒）。"""
+    return {
+        "taskID": moment.strftime("%Y%m%d%H%M%S"),
+        "taskRunTime": moment.strftime("%Y-%m-%d %H:%M:%S"),
+        "statisticDate": moment.strftime("%Y%m%d"),
+    }
+
+
+def refresh_accuracy_timestamps(
+    accuracy: dict[str, Any],
+    moment: datetime | None = None,
+) -> dict[str, str]:
+    """把 accuracy.json 的 taskID / taskRunTime / statisticDate 刷成当前时间。
+
+    标准位置在 data 层；部分老包在根层也有一份，原地同步但不新增根层 key。
+    """
+    values = export_time_fields(moment or datetime.now())
+    if isinstance(accuracy, dict):
+        for key, value in values.items():
+            if key in accuracy:
+                accuracy[key] = value
+        inner = accuracy.get("data")
+        if isinstance(inner, dict):
+            for key, value in values.items():
+                inner[key] = value
+    return values
+
+
+def refresh_image_timestamps(
+    image_json: Any,
+    moment: datetime | None = None,
+) -> dict[str, str]:
+    """把 image.json 根层的 taskID / taskRunTime 刷成当前时间（图片元数据无统计日期）。"""
+    values = export_time_fields(moment or datetime.now())
+    if isinstance(image_json, dict):
+        image_json["taskID"] = values["taskID"]
+        image_json["taskRunTime"] = values["taskRunTime"]
+        # 个别老包的 image.json 也带统计日期：有则同步，无则不新增
+        if "statisticDate" in image_json:
+            image_json["statisticDate"] = values["statisticDate"]
+    return values
+# === /patch-export-refresh-time ===
+
+
 def inject_metadata(obj: Any, metadata: dict[str, str]) -> Any:
     """递归替换已存在的 projectSN/stationSN/stationName 字段，不新增 key。"""
     if isinstance(obj, dict):
@@ -7353,6 +7453,45 @@ def inject_metadata(obj: Any, metadata: dict[str, str]) -> Any:
     if isinstance(obj, list):
         return [inject_metadata(item, metadata) for item in obj]
     return obj
+# === patch-export-recognition-from-db ===
+def apply_export_recognition(
+    accuracy: dict[str, Any],
+    resolver: Callable[[str, dict[str, Any]], str] | None,
+) -> int:
+    """detail 包导出前用「历史库结果 / detail 显示文本」覆盖 recognition。
+
+    accuracy.json 里 detail 包的 recognition 常常只是占位值（如 ok），
+    直接导出会把 ok 带给下游；这里按 pointCode 换成历史库里存的那段结果
+    （已去「第x个目标:」「x.」等前缀）。resolver 返回空表示该点位确实没有
+    可信文本，保留原值，避免导出空结果后还要人工补录。
+    """
+    if resolver is None:
+        return 0
+    changed = 0
+    for statistic in accuracy.get("data", {}).get("statistic", []) or []:
+        if not isinstance(statistic, dict):
+            continue
+        algo_type = str(statistic.get("algoType") or "").strip()
+        images = statistic.get("imagesData")
+        if not isinstance(images, list):
+            continue
+        for item in images:
+            if not isinstance(item, dict):
+                continue
+            try:
+                value = str(resolver(algo_type, item) or "").strip()
+            except Exception:  # noqa: BLE001 - 单点取值失败不应中断导出
+                logging.debug("导出 recognition 覆盖失败", exc_info=True)
+                value = ""
+            if not value:
+                continue
+            if str(item.get("recognition") or "") != value:
+                item["recognition"] = value
+                changed += 1
+    return changed
+# === /patch-export-recognition-from-db ===
+
+
 def export_reviewed_package(
     input_package: Path,
     output_root: Path,
@@ -7363,11 +7502,21 @@ def export_reviewed_package(
     metadata: dict[str, str] | None = None,
     detail_records: dict[str, dict[str, Any]] | None = None,
     box_color: str | None = None,
+    moment: datetime | None = None,
+    recognition_resolver: Callable[[str, dict[str, Any]], str] | None = None,
+    keep_detail: bool = False,
 ) -> Path:
-    timestamp = datetime.now().replace(microsecond=0)
+    timestamp = (moment or datetime.now()).replace(microsecond=0)
     stamp = timestamp.strftime("%Y%m%d%H%M%S")
-    output_stem = reviewed_output_stem(input_package)
-    output_dir = nonconflicting_path(output_root / f"{output_stem}_m_{stamp}")
+    # === patch-export-name-limit ===
+    # 命名前先收敛：去纯数字段，仍超 30 字则只留首组中文（见 limit_export_stem）。
+    # 收敛后的名字直接作为外层 ZIP 名（不再追加 _m_时间戳），
+    # 目录名仍保留 _m_时间戳，导出批次照样可追溯。
+    output_stem = limit_export_stem(reviewed_output_stem(input_package)) or "未命名"
+    # === /patch-export-name-limit ===
+    # 目录名仍带 _m_时间戳：输入名若已带 _m（上一次导出），先剥掉再补，避免 _m_m_
+    dir_stem = re.sub(r"(?i)[_-]?m$", "", output_stem).rstrip("_- .") or output_stem
+    output_dir = nonconflicting_path(output_root / f"{dir_stem}_m_{stamp}")
     output_dir.mkdir(parents=True)
     report_time = int(timestamp.timestamp() * 1000)
 
@@ -7383,13 +7532,26 @@ def export_reviewed_package(
                 "输入外层 ZIP 必须包含一个 accuracy_*.zip 和一个 image_result_*.zip"
             )
         # === patch-export-keep-detail ===
-        # 含 detail_*.zip 的包原样带出去：否则导出后的“已审核包”再生成清单/二次导入时
-        # 拿不到 result_text，识别结果会回落成 accuracy.json 的占位值（如 ok），与标注页对不上。
+        # detail_*.zip 只是录入辅助（result_text/result_items 供标注页显示）；
+        # 现在导出时 recognition 已按历史库/detail 文本回填 accuracy.json，
+        # 下游不再依赖 detail 包，所以默认不带出，只有 config 里
+        # export_keep_detail_zip: yes 才原样保留。
         detail_names = [
             name
             for name in outer_names
             if name.lower().startswith("detail_") and name.lower().endswith(".zip")
         ]
+        if detail_names and not keep_detail:
+            logging.info(
+                "导出不保留 detail_*.zip（export_keep_detail_zip=no）: %s",
+                ", ".join(detail_names),
+            )
+            detail_names = []
+        elif detail_names:
+            logging.info(
+                "导出保留 detail_*.zip（export_keep_detail_zip=yes）: %s",
+                ", ".join(detail_names),
+            )
         # === /patch-export-keep-detail ===
         # === /patch-detail-iou ===
         outer_extract = output_dir / "_outer"
@@ -7415,20 +7577,40 @@ def export_reviewed_package(
     )
     if metadata:
         inject_metadata(exported_accuracy, metadata)
-    write_json(accuracy_json, exported_accuracy)
-    if metadata:
-        try:
-            image_json = load_json(image_json_path)
-            if isinstance(image_json, (dict, list)):
+    # === patch-export-recognition-from-db ===
+    overridden = apply_export_recognition(exported_accuracy, recognition_resolver)
+    if overridden:
+        logging.info(
+            "m 模式导出 recognition 覆盖: %d 条（历史库/detail 文本，替代 ok 占位值）",
+            overridden,
+        )
+    # === /patch-export-recognition-from-db ===
+    # === patch-export-refresh-time ===
+    # 导出前把包内时间刷成当前批次（与目录名/外层 ZIP 同一秒）：带不带 detail_*.zip 都生效。
+    # 否则审核包一直沿用原始采集时间，下游按 taskID/statisticDate 归档会认成没更新。
+    refreshed = refresh_accuracy_timestamps(exported_accuracy, timestamp)
+    try:
+        image_json = load_json(image_json_path)
+        if isinstance(image_json, (dict, list)):
+            if metadata:
                 inject_metadata(image_json, metadata)
-                write_json(image_json_path, image_json)
-            else:
-                logging.warning(
-                    "image.json 不是对象/数组，跳过 metadata 注入: %s",
-                    image_json_path,
-                )
-        except Exception as exc:
-            logging.warning("image.json metadata 注入失败: %s (%s)", image_json_path, exc)
+            refresh_image_timestamps(image_json, timestamp)
+            write_json(image_json_path, image_json)
+        else:
+            logging.warning(
+                "image.json 不是对象/数组，跳过 metadata 注入与时间刷新: %s",
+                image_json_path,
+            )
+    except Exception as exc:
+        logging.warning("image.json 时间刷新失败: %s (%s)", image_json_path, exc)
+    logging.info(
+        "m 模式导出时间已刷新: taskID=%s taskRunTime=%s statisticDate=%s",
+        refreshed["taskID"],
+        refreshed["taskRunTime"],
+        refreshed["statisticDate"],
+    )
+    # === /patch-export-refresh-time ===
+    write_json(accuracy_json, exported_accuracy)
 
     image_tree = image_root / "image"
     # === patch-render-offset-cover ===
@@ -7479,7 +7661,9 @@ def export_reviewed_package(
     zip_dir_contents(accuracy_root, rebuilt_accuracy)
     zip_dir_contents(image_root, rebuilt_image)
 
-    output_package = nonconflicting_path(output_dir / f"{output_stem}_m_{stamp}.zip")
+    # === patch-export-name-limit ===
+    output_package = nonconflicting_path(output_dir / f"{output_stem}.zip")
+    # === /patch-export-name-limit ===
     with zipfile.ZipFile(output_package, "w", compression=zipfile.ZIP_DEFLATED) as outer:
         outer.write(rebuilt_accuracy, rebuilt_accuracy.name)
         outer.write(rebuilt_image, rebuilt_image.name)
@@ -7606,6 +7790,8 @@ class ReviewSessionOptions:
     calib_box_thickness: int = 2
     # 导出前是否提示“存在异常点位”（yes=需二次点击确认，no=点击即导出）
     export_confirm_abnormal: bool = True
+    # 导出包是否保留 detail_*.zip（默认 False：录入用的 detail 包不进输出）
+    export_keep_detail_zip: bool = False
     # 辅助原图包 orig_images-*.zip 的导出范围：0=只错误 1=只问题图片 2=都导出
     orig_images_export_mode: int = 0
     # 偏移/模糊/遮掩/失误 快捷键与“清空状态”快捷键（authority.yaml）
@@ -7662,6 +7848,7 @@ class ReviewSessionOptions:
             "calib_box_color": self.calib_box_color,
             "calib_box_thickness": self.calib_box_thickness,
             "export_confirm_abnormal": self.export_confirm_abnormal,
+            "export_keep_detail_zip": self.export_keep_detail_zip,
             "orig_images_export_mode": self.orig_images_export_mode,
             "abnormal_hotkey_offset": self.abnormal_hotkey_offset,
             "abnormal_hotkey_blur": self.abnormal_hotkey_blur,
@@ -7729,6 +7916,7 @@ class ReviewSession:
         calib_box_color: str = "blue",
         calib_box_thickness: int = 2,
         export_confirm_abnormal: bool = True,
+        export_keep_detail_zip: bool = False,
         orig_images_export_mode: int = 0,
         abnormal_hotkey_offset: str = "z",
         abnormal_hotkey_blur: str = "x",
@@ -7755,6 +7943,7 @@ class ReviewSession:
         self.calib_box_color = calib_box_color
         self.calib_box_thickness = calib_box_thickness
         self.export_confirm_abnormal = bool(export_confirm_abnormal)
+        self.export_keep_detail_zip = bool(export_keep_detail_zip)
         self.orig_images_export_mode = int(orig_images_export_mode)
         if self.orig_images_export_mode not in ORIG_IMAGES_EXPORT_MODE_STATUSES:
             self.orig_images_export_mode = ORIG_IMAGES_EXPORT_MODE_DEFAULT
@@ -7981,6 +8170,8 @@ class ReviewSession:
                 self.accuracy,
                 skip_statuses=skip_statuses,
                 recognition_variants=self._history_recognition_variants,
+                # detail 包只认 detail 显示文本，accuracy.json 的占位值不参与匹配
+                strict_key=bool(self.detail_records),
             )
             if applied:
                 self._clamp_position()
@@ -8359,26 +8550,73 @@ class ReviewSession:
     # === /patch-cluster-mask-target-prefix ===
 
     # === patch-history-recognition-match ===
+    def _history_recognition_value(self, algo_type: str, item: dict[str, Any]) -> str:
+        """历史库匹配/存档用的识别文本 = 标注页显示的那段结果（来自 detail.json）。
+
+        传空串作为默认值：detail 里查不到该点位时返回空，绝不能退回
+        accuracy.json 的 recognition（detail 包那里通常只是 ok 之类占位值），
+        否则会把「数据已变」的点位也当成命中。
+        """
+        if not self.detail_records:
+            return ""
+        image_name = str(item.get("imageName") or "")
+        if not image_name:
+            return ""
+        return str(self._get_mode2_recognition(algo_type, image_name, "") or "").strip()
+
     def _history_recognition_variants(
         self,
         algo_type: str,
         item: dict[str, Any],
     ) -> list[str]:
-        """历史库匹配用的额外识别文本候选（仅含 detail_*.zip 的包生效）。
+        """历史库匹配候选（仅含 detail_*.zip 的包生效）：只给 detail 显示文本。"""
+        value = self._history_recognition_value(algo_type, item)
+        return [value] if value else []
+    # === /patch-history-recognition-match ===
 
-        accuracy.json 里 detail 包的 recognition 常是占位符（如 ok），
-        历史库可能存的是 detail 文本（「灯灭」「第1个目标:红灯亮」），
-        这里把页面显示文本一并作为候选，交给 annotation_db 做归一化比较。
+    # === patch-export-recognition-from-db ===
+    def _export_history_recognition_map(self) -> dict[str, str]:
+        """本站在历史库里的 pointCode → recognition（已去前缀的那段结果）。"""
+        if not (self.detail_records and self.annotation_db):
+            return {}
+        station_sn = find_metadata_value(self.accuracy, "stationSN")
+        if not station_sn:
+            return {}
+        try:
+            records = self.annotation_db.get_station_resolved(station_sn)
+        except Exception as exc:  # noqa: BLE001 - 读库失败时退回 detail 文本
+            logging.warning("导出读取历史库识别文本失败: %s", exc)
+            return {}
+        result: dict[str, str] = {}
+        for code, record in records.items():
+            value = str(getattr(record, "recognition", "") or "").strip()
+            if value:
+                result[str(code)] = value
+        return result
+
+    def _export_recognition_resolver(
+        self,
+    ) -> Callable[[str, dict[str, Any]], str] | None:
+        """detail 包导出 accuracy.json 的 recognition 取值。
+
+        优先级：历史库（本轮刚存的前端结果，已去前缀）> detail 显示文本
+        （同样去前缀）> 原值。返回 None 表示不是 detail 包，完全不动。
         """
         if not self.detail_records:
-            return []
-        raw = str(item.get("recognition") or "")
-        image_name = str(item.get("imageName") or "")
-        if not image_name:
-            return []
-        display = self._get_mode2_recognition(algo_type, image_name, raw)
-        return [display] if display else []
-    # === /patch-history-recognition-match ===
+            return None
+        history = self._export_history_recognition_map()
+
+        def resolve(algo_type: str, item: dict[str, Any]) -> str:
+            code = str(item.get("pointCode") or "").strip()
+            if code:
+                value = history.get(code, "")
+                if value:
+                    return value
+            text = self._history_recognition_value(algo_type, item)
+            return normalize_recognition_for_store(text) if text else ""
+
+        return resolve
+    # === /patch-export-recognition-from-db ===
 
     # === device-point-name-xlsx ===
     def _decorate_device_point_names(self, categories: list[dict[str, Any]]) -> None:
@@ -11438,9 +11676,31 @@ class ReviewSession:
         with self.lock:
             if not all_marked(self.accuracy):
                 raise ValueError("仍有未标注点位，不能产出压缩包")
+            # === patch-export-refresh-time ===
+            # 本次导出批次时间：包内 json、目录名、外层 ZIP 与随后生成的清单共用同一秒，
+            # 内存里的 accuracy 也同步刷新，避免清单标题仍是旧采集日期。
+            export_moment = datetime.now().replace(microsecond=0)
+            refresh_accuracy_timestamps(self.accuracy, export_moment)
+            # === /patch-export-refresh-time ===
             if self.annotation_db:
-                saved = self.annotation_db.upsert_marked_accuracy(self.accuracy)
+                # detail 包存的是前端显示的结果文本（去「第x个目标:」「x.」前缀），
+                # 不是 accuracy.json 的占位值，供下一轮同口径匹配。
+                saved = self.annotation_db.upsert_marked_accuracy(
+                    self.accuracy,
+                    recognition_resolver=(
+                        self._history_recognition_value if self.detail_records else None
+                    ),
+                )
                 logging.info("m/h 模式保存标注到 SQLite: %s 条", saved)
+            # === patch-export-recognition-from-db ===
+            # detail 包：导出前把 recognition 从 ok 占位值换成历史库/detail 的真实结果，
+            # 内存同步一份，清单「识别结果」也不会再出现 ok。
+            export_recognition = self._export_recognition_resolver()
+            if export_recognition is not None:
+                overridden = apply_export_recognition(self.accuracy, export_recognition)
+                if overridden:
+                    logging.info("m 模式导出前覆盖 recognition: %d 条", overridden)
+            # === /patch-export-recognition-from-db ===
             self.exported = export_reviewed_package(
                 self.input_package,
                 self.output_root,
@@ -11451,6 +11711,9 @@ class ReviewSession:
                 metadata=dict(self.metadata),
                 detail_records=self.detail_records,
                 box_color=self.calib_box_color,
+                moment=export_moment,
+                recognition_resolver=export_recognition,
+                keep_detail=self.export_keep_detail_zip,
             )
             
             # 生成辅助原图文件夹
@@ -12392,6 +12655,12 @@ def run_interactive_mode(
     show_mark_same_recognition = load_yaml_yes(config_path, SHOW_MARK_SAME_RECOGNITION_KEY)
     # 默认 yes：保持原有的「异常点位二次确认 + 3s 冷却」；显式写 no 才改为点击即导出
     export_confirm_abnormal = load_yaml_bool(config_path, EXPORT_CONFIRM_ABNORMAL_KEY, True)
+    # 默认 no：detail_*.zip 只是录入辅助，导出包不再默认带出
+    export_keep_detail_zip = load_yaml_bool(config_path, EXPORT_KEEP_DETAIL_ZIP_KEY, False)
+    if export_keep_detail_zip:
+        logging.info("导出将保留 detail_*.zip（export_keep_detail_zip=yes）")
+    else:
+        logging.info("导出不保留 detail_*.zip（export_keep_detail_zip 未开启）")
     orig_images_export_mode = load_orig_images_export_mode(config_path)
     web_hotkeys = load_web_hotkeys(config_path)
     newkeywords = load_yaml_list(config_path, NEW_KEYWORDS_KEY, keep_empty=True)
@@ -12498,6 +12767,7 @@ def run_interactive_mode(
         show_mark_same_recognition=show_mark_same_recognition,
         exit_after_export=True,
         export_confirm_abnormal=export_confirm_abnormal,
+        export_keep_detail_zip=export_keep_detail_zip,
         orig_images_export_mode=orig_images_export_mode,
         abnormal_hotkey_offset=abnormal_type_hotkeys["offset"],
         abnormal_hotkey_blur=abnormal_type_hotkeys["blur"],

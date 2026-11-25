@@ -168,6 +168,76 @@ def marked_count(accuracy: dict[object, object]) -> int:
     return count
 
 
+def detail_recognition_resolver(package_path: Path):
+    """含 detail_*.zip 的外层包：返回 (algoType, item) -> 显示结果文本 的回调。
+
+    历史库该存的是前端显示的结果（detail.json 的 result_text），而不是
+    accuracy.json 的占位值（detail 包常写成 ok）。包内没有 detail_*.zip
+    或解析失败时返回 None，调用方保持原有口径。
+    """
+    try:
+        with zipfile.ZipFile(package_path) as outer_archive:
+            detail_names = [
+                name
+                for name in outer_archive.namelist()
+                if Path(name).name.lower().startswith("detail_")
+                and Path(name).suffix.lower() == ".zip"
+            ]
+            if not detail_names:
+                return None
+            with zipfile.ZipFile(io.BytesIO(outer_archive.read(detail_names[0]))) as detail_archive:
+                json_names = [
+                    name
+                    for name in detail_archive.namelist()
+                    if Path(name).name.lower() == "detail.json"
+                ]
+                if len(json_names) != 1:
+                    return None
+                document = json.loads(detail_archive.read(json_names[0]).decode("utf-8-sig"))
+    except (zipfile.BadZipFile, OSError, ValueError, KeyError):
+        return None
+
+    records = document.get("records") if isinstance(document, dict) else None
+    if not isinstance(records, dict):
+        return None
+
+    index: dict[tuple[str, str], str] = {}
+    for value in records.values():
+        if not isinstance(value, dict):
+            continue
+        algo = str(value.get("algo_type") or "").strip().lower()
+        image_name = Path(str(value.get("image_url") or "")).name.lower()
+        text = str(value.get("result_text") or "").strip()
+        if not text:
+            parts: list[str] = []
+            for entry in value.get("result_items") or []:
+                if not isinstance(entry, dict):
+                    continue
+                label = str(entry.get("label") or "").strip()
+                val = str(entry.get("value") or "").strip()
+                if label and val:
+                    parts.append(f"{label}:{val}")
+                elif val:
+                    parts.append(val)
+            text = ", ".join(parts)
+        if not algo or not image_name or not text:
+            continue
+        index[(algo, image_name)] = text
+        index.setdefault((algo, Path(image_name).stem), text)
+
+    if not index:
+        return None
+
+    def resolve(algo_type: str, item: dict) -> str:
+        algo = str(algo_type or "").strip().lower()
+        image_name = Path(str(item.get("imageName") or "")).name.lower()
+        if not algo or not image_name:
+            return ""
+        return index.get((algo, image_name)) or index.get((algo, Path(image_name).stem)) or ""
+
+    return resolve
+
+
 def import_reviewed_packages(input_dir: Path, database_path: Path) -> tuple[int, int, int]:
     if not input_dir.is_dir():
         raise NotADirectoryError(f"ZIP 文件夹不存在: {input_dir}")
@@ -189,6 +259,7 @@ def import_reviewed_packages(input_dir: Path, database_path: Path) -> tuple[int,
             continue
 
         package_count += 1
+        resolver = detail_recognition_resolver(package_path)
         for accuracy in documents:
             updated_at = accuracy_updated_at(accuracy, package_path)
             marked = marked_count(accuracy)
@@ -196,6 +267,7 @@ def import_reviewed_packages(input_dir: Path, database_path: Path) -> tuple[int,
                 accuracy,
                 updated_at=updated_at,
                 only_if_newer=True,
+                recognition_resolver=resolver,
             )
             document_count += 1
             marked_total += marked

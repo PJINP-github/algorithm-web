@@ -408,13 +408,17 @@ class AnnotationDatabase:
         accuracy: dict[str, Any],
         skip_statuses: tuple[int, ...] = (),
         recognition_variants: Callable[[str, dict[str, Any]], list[str]] | None = None,
+        *,
+        strict_key: bool = False,
     ) -> int:
         """Apply pointCode + recognition matches and move them to the end.
 
         recognition_variants 用于含 detail_*.zip 的包：accuracy.json 里的
-        recognition 往往只是占位符（如 ok），真实识别文本在 detail.json；
-        历史库里两种口径都可能存在，故按「原始 / detail / 屏蔽第N个目标前缀」
-        三种写法一起比较，避免历史一轮做过却匹配不上。
+        recognition 往往只是占位符（如 ok），真实识别文本在 detail.json。
+
+        strict_key=True（detail 包）时**只**用 detail 文本作比较键：
+        accuracy.json 的占位值 recognition 一律不参与匹配，拿不到 detail 文本
+        的点位也不沿用，宁可回到未标注，避免「数据已变却仍套用旧结论」。
         """
         station_sn = find_metadata_value(accuracy, "stationSN")
         if not station_sn:
@@ -430,6 +434,7 @@ class AnnotationDatabase:
         applied = 0
         missing_points = 0
         text_mismatch = 0
+        no_detail_text = 0
         for statistic in accuracy.get("data", {}).get("statistic", []):
             if not isinstance(statistic, dict):
                 continue
@@ -453,12 +458,20 @@ class AnnotationDatabase:
                         missing_points += 1
                     elif record.audit_status in skip_statuses:
                         record = None
-                    elif not _recognition_matches(
-                        record.recognition,
-                        _recognition_candidates(item, algo_type, recognition_variants),
-                    ):
-                        record = None
-                        text_mismatch += 1
+                    else:
+                        candidates = _recognition_candidates(
+                            item,
+                            algo_type,
+                            recognition_variants,
+                            include_raw=not strict_key,
+                        )
+                        if strict_key and not any(_text(c) for c in candidates):
+                            # detail 包拿不到 detail 文本：没有可信口径，不得沿用
+                            record = None
+                            no_detail_text += 1
+                        elif not _recognition_matches(record.recognition, candidates):
+                            record = None
+                            text_mismatch += 1
 
                 if record is None:
                     unconfirmed.append(item)
@@ -472,13 +485,15 @@ class AnnotationDatabase:
                 statistic["imagesData"] = unconfirmed + confirmed
                 _recompute_statistic(statistic)
 
-        if text_mismatch or missing_points:
+        if text_mismatch or missing_points or no_detail_text:
             logging.info(
-                "m/h 模式历史匹配明细: 站点 %s，复用 %d，点位未收录 %d，识别文本不一致 %d",
+                "m/h 模式历史匹配明细: 站点 %s，复用 %d，点位未收录 %d，"
+                "识别文本不一致 %d，缺 detail 文本 %d",
                 resolved_sn,
                 applied,
                 missing_points,
                 text_mismatch,
+                no_detail_text,
             )
         return applied
 
@@ -502,6 +517,11 @@ class AnnotationDatabase:
             if candidate_records:
                 return candidate_records, candidate
         return {}, station_sn
+
+    def get_station_resolved(self, station_sn: str) -> dict[str, AnnotationRecord]:
+        """按 stationSN 取整站记录，兼容「-序号」后缀差异（与匹配同口径）。"""
+        records, _ = self._station_records(station_sn)
+        return records
 
     def _station_candidates(self, station_sn: str) -> list[str]:
         """stationSN 只差「-序号」后缀时，返回唯一的候选子表名（多处命中则放弃）。"""
@@ -529,19 +549,31 @@ class AnnotationDatabase:
         *,
         updated_at: str | None = None,
         only_if_newer: bool = False,
+        recognition_resolver: Callable[[str, dict[str, Any]], str] | None = None,
     ) -> int:
-        """Store only confirmed audit results from an accuracy document."""
+        """Store only confirmed audit results from an accuracy document.
+
+        recognition_resolver 用于含 detail_*.zip 的包：历史库该存的是前端显示的
+        detail 结果文本，而不是 accuracy.json 的占位值（如 ok）。回调按
+        (algoType, item) 返回显示文本；返回空表示这条拿不到可信结果，
+        **不写库**，避免把占位值写进去污染后续匹配。
+
+        写入前统一去掉「第N个目标:」「N.」「N:」等自由前缀（normalize_recognition_for_store），
+        与匹配侧同口径。
+        """
         station_sn = find_metadata_value(accuracy, "stationSN")
         if not station_sn:
             return 0
 
         items: list[dict[str, Any]] = []
+        skipped_no_text = 0
         for statistic in accuracy.get("data", {}).get("statistic", []):
             if not isinstance(statistic, dict):
                 continue
             images = statistic.get("imagesData")
             if not isinstance(images, list):
                 continue
+            algo_type = _text(statistic.get("algoType"))
             for item in images:
                 if not isinstance(item, dict):
                     continue
@@ -549,14 +581,30 @@ class AnnotationDatabase:
                 point_code = _text(item.get("pointCode"))
                 if audit_status not in VALID_AUDIT_STATUSES or not point_code:
                     continue
+                recognition = _text(item.get("recognition"))
+                if recognition_resolver is not None:
+                    try:
+                        resolved = _text(recognition_resolver(algo_type, item))
+                    except Exception:  # noqa: BLE001 - 解析失败不应中断导出
+                        logging.debug("历史库存档识别文本解析失败", exc_info=True)
+                        resolved = ""
+                    if not resolved:
+                        skipped_no_text += 1
+                        continue
+                    recognition = normalize_recognition_for_store(resolved)
                 items.append(
                     {
                         "stationSN": station_sn,
                         "pointCode": point_code,
-                        "recognition": _text(item.get("recognition")),
+                        "recognition": recognition,
                         "auditStatus": audit_status,
                     }
                 )
+        if skipped_no_text:
+            logging.info(
+                "历史库存档跳过 %d 条：这些点位拿不到 detail 识别文本，不写入占位值",
+                skipped_no_text,
+            )
         return self.upsert_many(
             items,
             updated_at=updated_at,
@@ -593,8 +641,11 @@ def _text(value: Any) -> str:
 
 # === patch-history-recognition-match ===
 # 含 detail_*.zip 的包，accuracy.json 的 recognition 常常只是占位符（如 ok / 空），
-# 真实识别文本来自 detail.json（「第N个目标:xxx」）。历史库写入时的口径可能不同，
-# 因此匹配时把三种写法都算作候选：原始文本、detail 文本、屏蔽「第N个目标:」后的文本。
+# 真实识别文本来自 detail.json（「第N个目标:xxx」/「1.xxx」）。
+# 口径统一为「去前缀后的结果文本」（strip_result_prefixes）：
+#   - 写入历史库前先归一（normalize_recognition_for_store），库里不存前缀；
+#   - 匹配时两侧都归一后比较；detail 包额外要求只认 detail 文本（strict_key），
+#     绝不拿 accuracy.json 的占位值去比对，避免「数据已变却沿用旧结论」。
 _TARGET_SEGMENT_RE = re.compile(
     r"^[{\[（(]?\s*第\s*\d+\s*个目标\s*[:：]\s*(.+?)\s*[}\]）)]?$"
 )
@@ -631,24 +682,50 @@ def mask_target_prefix_for_match(value: Any) -> str:
     return ", ".join(parts) if parts else text
 
 
-def _recognition_match_keys(value: Any) -> set[str]:
+def strip_result_prefixes(value: Any) -> str:
+    """去掉结果文本的自由前缀，保留原措辞（写入历史库与匹配共用同一口径）。
+
+    逐段处理，依次剥掉：
+    - 「第N个目标:」/「{第N个目标:…}」；
+    - 段首序号「1.」「1、」「1:」「1）」（序号后必须是非数字，「00.00」「1.5」不动）。
+    判断词本身保留，例如「1.其他型分合指示: 合」只去掉「1.」。
+    """
     text = _text(value)
+    if not text:
+        return ""
+    parts: list[str] = []
+    for segment in _TARGET_SPLIT_RE.split(text):
+        segment = segment.strip().strip("{}[]（）() ").strip()
+        if not segment:
+            continue
+        matched = _TARGET_SEGMENT_RE.match(segment)
+        if matched:
+            segment = matched.group(1).strip()
+        segment = _ENUM_PREFIX_RE.sub("", segment).strip()
+        if segment:
+            parts.append(segment)
+    return ", ".join(parts) if parts else text
+
+
+def normalize_recognition_for_store(value: Any) -> str:
+    """历史库写入口径：去前缀 + 压缩空白，中文原样保留。
+
+    例：「第1个目标:无压板」→「无压板」；「1.无压板, 2.柜门关闭」→「无压板, 柜门关闭」。
+    """
+    text = strip_result_prefixes(value)
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _recognition_match_keys(value: Any) -> set[str]:
     keys: set[str] = set()
-    variants = (
-        text,
-        mask_target_prefix_for_match(text),
-        text.strip("{}[]（）() "),
-    )
-    for variant in variants:
-        compact = _compact_text(variant)
-        if not compact:
-            continue
-        compact = _ENUM_PREFIX_RE.sub("", compact)
-        if not compact:
-            continue
-        keys.add(compact)
-        if compact in _NORMAL_ALIASES:
-            keys.add(_NORMAL_MARKER)
+    compact = _compact_text(strip_result_prefixes(value))
+    if not compact:
+        return keys
+    keys.add(compact)
+    if compact in _NORMAL_ALIASES:
+        keys.add(_NORMAL_MARKER)
     return keys
 
 
@@ -667,8 +744,15 @@ def _recognition_candidates(
     item: dict[str, Any],
     algo_type: str,
     resolver: Callable[[str, dict[str, Any]], list[str]] | None,
+    *,
+    include_raw: bool = True,
 ) -> list[str]:
-    values = [_text(item.get("recognition"))]
+    """比较用的识别文本候选。
+
+    include_raw=False（detail 包）时不把 accuracy.json 的 recognition 纳入比较，
+    只认 resolver 给出的 detail 显示文本。
+    """
+    values = [_text(item.get("recognition"))] if include_raw else []
     if resolver is not None:
         try:
             extra = resolver(algo_type, item) or []
