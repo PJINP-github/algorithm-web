@@ -634,12 +634,24 @@ checklist_image_compress:
   # 2. 嵌入格式：png=无损压缩（画质无损，推荐）/ jpeg、webp=有损压缩
   format: png
   # 3. 无损压缩级别 0-9（仅 format=png 生效）：越大体积越小、写入越慢，6 为体积/速度平衡点
-  compress_level: 6
+  compress_level: 2
   # 4.（兼容旧配置）有损压缩算法与质量：仅当 format=jpeg/webp 时生效
   algorithm: jpeg
-  quality: 82
+  quality: 32
   # 5. 最大边长（像素），超过则先等比缩放；Excel 单元格仅按固定尺寸显示，1600 已足够
-  max_side: 1600
+  max_side: 800
+  # 6. mode2（审核报告）专用缩略图策略：清单里的图片只作缩略图查看，
+  #    用 JPEG 极限压缩（尺寸缩小 + 低质量 + 4:2:0 色度抽样），优先压小 xlsx 体积。
+  #    仅 checklist_style: mode2 生效；classic（核算报告）仍按上面 1-5 项处理。
+  mode2:
+    # 是否启用该子策略；false 时 mode2 退回上面 1-5 项的设置
+    enabled: true
+    # 嵌入格式：jpeg=体积最小（推荐）/ webp / png
+    format: jpeg
+    # 压缩质量 1-100：越小体积越小，建议 35-55（缩略图只需看清轮廓与色块）
+    quality: 35
+    # 最大边长（像素）：清单里图片仅显示约 200x150，480 已足够清晰
+    max_side: 480
 # === /patch-checklist-image-compress ===
 
 # === patch-checklist-chart ===

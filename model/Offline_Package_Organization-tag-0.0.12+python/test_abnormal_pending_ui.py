@@ -51,10 +51,8 @@ class AbnormalPendingUiTest(unittest.TestCase):
         """无 detail_*.zip（不含 orig_images）的包：右上区域整体隐藏。"""
         self.assertIn("const detailAvailable = app.detailAvailable === true;", HTML_PAGE)
         self.assertIn("const rawAvailable = app.detailRawAvailable === true;", HTML_PAGE)
-        self.assertIn(
-            "if (btn && rawAvailable && (item.has_calib || app.drawCalibByDefault)) {",
-            HTML_PAGE,
-        )
+        # 标定入口必须以 rawAvailable 为前提；后续新增的其它入口（如 overlayBtn）可继续追加
+        self.assertIn("if (btn && rawAvailable && (item.has_calib || app.drawCalibByDefault", HTML_PAGE)
 
 
 if __name__ == "__main__":

@@ -3849,6 +3849,164 @@ fn execute_annotation_training_summary(
     Ok(0)
 }
 
+
+/// 离线审核的 Rust 实现：直接起审核服务，替代 rebuild_sources.py。
+fn execute_offline_rust(
+    state: &AppState,
+    job_id: &str,
+    user: &SessionUser,
+    mode: &str,
+    input: &str,
+    root: &Path,
+) -> Result<i32, String> {
+    let parsed = parse_action_input(input);
+    if !parsed.device_config.trim().is_empty() {
+        return Err("Rust 版离线审核暂不支持设备配置清单，请在 authority.yaml 切回 python".to_owned());
+    }
+    // 多包：逐个解析后交给 Rust 服务合并
+    let mut packages: Vec<PathBuf> = Vec::new();
+    for item in &parsed.files {
+        let path = resolve_storage_input(state, item)?;
+        if !has_extension(&path, &["zip"]) {
+            return Err(format!("只支持 zip 离线包：{}", path.display()));
+        }
+        packages.push(path);
+    }
+    if packages.is_empty() {
+        packages.push(latest_or_selected_upload(
+            state, "offline", root, user, &parsed.file, &["zip"],
+        )?);
+    }
+    let package = packages[0].clone();
+    if packages.len() > 1 {
+        append_job_log(
+            state,
+            job_id,
+            &format!("检测到 {} 个离线包，由 Rust 服务合并后审核", packages.len()),
+        );
+    }
+
+    let executable = match state.authority.offline_engine().executable() {
+        Some(value) => {
+            let path = PathBuf::from(value);
+            if path.is_absolute() { path } else { state.project_root.join(path) }
+        }
+        None => root.join("offline_review.exe"),
+    };
+    if !executable.is_file() {
+        return Err(format!("Rust 审核程序不存在：{}", executable.display()));
+    }
+
+    // H 模式：为任务准备独立的标注库副本，审核期间写入副本，结束后合并回主库。
+    let (task_db, main_db) = if mode == "h" {
+        let main_db = root.join("annotations.sqlite3");
+        let temp_dir = job_output_dir(state, "offline", user, job_id, ".portal_tmp");
+        fs::create_dir_all(&temp_dir).map_err(|error| format!("创建临时目录失败：{error}"))?;
+        let task_db = temp_dir.join("annotations.sqlite3");
+        if main_db.is_file() {
+            fs::copy(&main_db, &task_db)
+                .map_err(|error| format!("复制标注数据库副本失败：{error}"))?;
+        } else {
+            init_empty_annotations_db(&task_db)?;
+        }
+        append_job_log(
+            state,
+            job_id,
+            &format!("H 模式数据库副本：{}", task_db.display()),
+        );
+        (Some(task_db), Some(main_db))
+    } else {
+        (None, None)
+    };
+
+    let output_dir = job_output_dir(state, "offline", user, job_id, "output");
+    fs::create_dir_all(&output_dir).map_err(|error| format!("创建审核输出目录失败：{error}"))?;
+    // 多用户并发时按用户 id 偏移，避免端口冲突（原 Python 版固定 8000）
+    let port: u16 = debug_port_for_user(user, 8000).parse().unwrap_or(8000);
+    append_job_log(
+        state,
+        job_id,
+        &format!(
+            "Rust 审核服务：http://127.0.0.1:{}（离线包 {}）",
+            port,
+            package.display()
+        ),
+    );
+
+    let mut command = Command::new(&executable);
+    for item in &packages {
+        command.arg(item);
+    }
+    command
+        .arg("--out")
+        .arg(&output_dir)
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--config")
+        .arg(root.join("config-1.yaml"));
+    // 审核期间的历史库：H 模式用任务副本，其余模式只读主库
+    let database = task_db.clone().or_else(|| {
+        let main = root.join("annotations.sqlite3");
+        main.is_file().then_some(main)
+    });
+    if let Some(db) = database.as_ref() {
+        command.arg("--database").arg(db);
+    }
+    let status = command
+        .status()
+        .map_err(|error| format!("启动 Rust 审核服务失败：{error}"))?;
+    append_job_log(state, job_id, &format!("Rust 审核服务退出：{status}"));
+
+    // === 与 Python 版一致的三步后处理 ===
+    let code = if status.success() { 0 } else { 1 };
+    if mode == "h" && code == 0 {
+        if let (Some(task_db), Some(main_db)) = (task_db, main_db) {
+            append_job_log(state, job_id, "正在合并标注数据库到主库...");
+            let _merge_guard = state.job_concurrency.merge.lock().unwrap();
+            match merge_annotations_db(&task_db, &main_db) {
+                Ok(count) => append_job_log(
+                    state,
+                    job_id,
+                    &format!("标注数据库合并完成：{count} 条记录"),
+                ),
+                Err(error) => return Err(format!("标注数据库合并失败：{error}")),
+            }
+        }
+    }
+    // 这两步仍是 Python 脚本，脚本与 config 都在 Python 模型目录下
+    let python_root = state
+        .project_root
+        .join("model")
+        .join("Offline_Package_Organization-tag-0.0.12+python");
+    if code == 0 && matches!(mode, "m" | "h" | "y") {
+        if python_root.is_dir() {
+            if let Err(error) = export_algorithm_config(state, job_id, user, &python_root, mode) {
+                append_job_log(state, job_id, &format!("算法类别配置导出失败：{error}"));
+            }
+        } else {
+            append_job_log(state, job_id, "Python 模型目录不存在，跳过算法类别配置导出");
+        }
+    }
+    if code == 0 && matches!(mode, "m" | "h") {
+        if python_root.is_dir() {
+            if let Err(error) = refresh_workload_record(state, job_id, user, &python_root, mode) {
+                append_job_log(state, job_id, &format!("工作量记录刷新失败：{error}"));
+            }
+        } else {
+            append_job_log(state, job_id, "Python 模型目录不存在，跳过工作量记录刷新");
+        }
+    }
+
+    set_job_result(
+        state,
+        job_id,
+        serde_json::json!({
+            "output_dir": relative_project_path(&state.project_root, &output_dir),
+        }),
+    );
+    Ok(code)
+}
+
 fn execute_offline(
     state: &AppState,
     job_id: &str,
@@ -3857,6 +4015,9 @@ fn execute_offline(
     input: &str,
 ) -> Result<i32, String> {
     let root = model_root(state, "offline").ok_or("离线包模型目录不存在")?;
+    if state.authority.offline_engine().uses_rust() {
+        return execute_offline_rust(state, job_id, user, mode, input, &root);
+    }
     let parsed = parse_action_input(input);
     let selected_config = resolve_offline_config(user, &root, &parsed.config)?;
     // 设备配置清单（可选）：门户上传时与 zip 一并提交，仅 M/H 模式需要。
@@ -5588,7 +5749,14 @@ fn model_root(state: &AppState, model: &str) -> Option<PathBuf> {
     let folder = match model {
         "log" => Some("Log_Review-tag-0.0.1+python".to_owned()),
         "annotation" => Some("Model-Annotation-tag-0.1.1+python".to_owned()),
-        "offline" => Some("Offline_Package_Organization-tag-0.0.12+python".to_owned()),
+        "offline" => Some(
+            if state.authority.offline_engine().uses_rust() {
+                "Offline_Package_Organization-rust-1.0.0"
+            } else {
+                "Offline_Package_Organization-tag-0.0.12+python"
+            }
+            .to_owned(),
+        ),
         "weekly" => Some("Weekly-Report-Print-tag-0.0.8+python".to_owned()),
         "trueno" => Some("trueno3_src-master-0.0.10".to_owned()),
         _ => None,

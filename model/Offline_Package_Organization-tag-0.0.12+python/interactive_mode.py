@@ -5475,7 +5475,8 @@ def load_yaml_scalar(config_path: Path, key: str, default: str = "") -> str:
 def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
     """读取 checklist_image_compress 嵌套配置块（清单图片压缩设置）。
 
-    返回 dict，包含 enabled / format / compress_level / algorithm / quality / max_side；
+    返回 dict，包含 enabled / format / compress_level / algorithm / quality / max_side，
+    以及 mode2 子块（mode2 清单专用的缩略图极限压缩策略）；
     配置缺失或解析失败时返回内置默认值，保证向后兼容。
     新写法用 format + compress_level 控制无损 PNG；旧的 algorithm/quality 仍然生效。
     """
@@ -5488,6 +5489,13 @@ def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
         "algorithm": "jpeg",
         "quality": 82,
         "max_side": 1600,
+        # mode2 清单只把图片当缩略图看，默认走 JPEG 极致压缩，优先压体积
+        "mode2": {
+            "enabled": True,
+            "format": "jpeg",
+            "quality": 45,
+            "max_side": 480,
+        },
     }
     if not config_path.exists():
         return defaults
@@ -5495,20 +5503,37 @@ def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
     section_pattern = re.compile(rf"^\s*{re.escape(section)}\s*:\s*(.*?)\s*$", re.IGNORECASE)
     item_pattern = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
     inside = False
+    sub_section = ""
     parsed: dict[str, str] = {}
+    nested: dict[str, dict[str, str]] = {}
     for raw_line in config_path.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
         if section_pattern.match(line):
             inside = True
+            sub_section = ""
             continue
-        if inside:
-            item_match = item_pattern.match(line)
-            if item_match:
-                parsed[item_match.group(1).lower()] = strip_yaml_scalar(item_match.group(2))
-            else:
-                inside = False
+        if not inside:
+            continue
+        # 本块的所有子键都带缩进；遇到顶格的新键说明本块结束
+        if not line[:1].isspace():
+            inside = False
+            sub_section = ""
+            continue
+        item_match = item_pattern.match(line)
+        if not item_match:
+            continue
+        key = item_match.group(1).lower()
+        value = strip_yaml_scalar(item_match.group(2))
+        if not value and key == "mode2":
+            sub_section = key
+            nested.setdefault(key, {})
+            continue
+        if sub_section:
+            nested[sub_section][key] = value
+        else:
+            parsed[key] = value
     result = dict(defaults)
     if "enabled" in parsed:
         result["enabled"] = str(parsed["enabled"]).strip().lower() in ("1", "true", "yes", "on")
@@ -5535,7 +5560,46 @@ def load_checklist_image_compress(config_path: Path) -> dict[str, object]:
         result["max_side"] = max(200, int(float(parsed["max_side"])))
     except (KeyError, TypeError, ValueError):
         pass
+
+    # mode2 子块：缩略图级 JPEG 参数，允许单独把压缩压到极限
+    mode2 = dict(defaults["mode2"])  # type: ignore[arg-type]
+    raw_mode2 = nested.get("mode2", {})
+    if "enabled" in raw_mode2:
+        mode2["enabled"] = str(raw_mode2["enabled"]).strip().lower() in ("1", "true", "yes", "on")
+    if raw_mode2.get("format"):
+        fmt = str(raw_mode2["format"]).strip().lower()
+        mode2["format"] = "jpeg" if fmt in ("jpeg", "jpg") else ("webp" if fmt == "webp" else "png")
+    try:
+        mode2["quality"] = max(1, min(100, int(float(raw_mode2["quality"]))))
+    except (KeyError, TypeError, ValueError):
+        pass
+    try:
+        # 缩略图场景允许压到很小，下限放宽到 64px
+        mode2["max_side"] = max(64, int(float(raw_mode2["max_side"])))
+    except (KeyError, TypeError, ValueError):
+        pass
+    result["mode2"] = mode2
     return result
+
+
+def checklist_compress_for_style(config: dict[str, object], style: str) -> dict[str, object]:
+    """按清单样式返回生效的压缩参数。
+
+    mode2 清单里的图片只作缩略图查看，用配置中 mode2 子块（默认 JPEG 极限压缩）
+    覆盖 format/quality/max_side；其它样式（classic）沿用通用设置，行为不变。
+    """
+    if str(style or "").strip().lower() != "mode2":
+        return config
+    mode2 = config.get("mode2")
+    if not isinstance(mode2, dict):
+        return config
+    merged = dict(config)
+    merged["format"] = mode2.get("format", "jpeg")
+    merged["quality"] = mode2.get("quality", 45)
+    merged["max_side"] = mode2.get("max_side", 480)
+    if "enabled" in mode2:
+        merged["enabled"] = bool(mode2["enabled"])
+    return merged
 
 
 def checklist_embed_image_path(
@@ -5562,7 +5626,14 @@ def checklist_embed_image_path(
                 image.thumbnail((max_side, max_side), PILImage.LANCZOS)
             if fmt == "jpeg":
                 target = temp_dir / f"{stem}.jpg"
-                image.save(target, format="JPEG", quality=quality, optimize=True)
+                image.save(
+                    target,
+                    format="JPEG",
+                    quality=quality,
+                    optimize=True,
+                    # 4:2:0 色度抽样：缩略图观感几乎无差别，体积比 4:4:4 再小 20%~35%
+                    subsampling=2,
+                )
             elif fmt == "webp":
                 target = temp_dir / f"{stem}.webp"
                 image.save(target, format="WEBP", quality=quality, optimize=True)
@@ -9610,11 +9681,14 @@ class ReviewSession:
         except ImportError as exc:
             raise RuntimeError("生成 mode2 清单需要 openpyxl, Pillow, opencv-python 和 numpy") from exc
 
-        compress_cfg = load_checklist_image_compress(self.config_path)
+        # mode2 清单的图片只作缩略图：默认走 mode2 子块（JPEG 极限压缩），只为压体积
+        compress_cfg = checklist_compress_for_style(
+            load_checklist_image_compress(self.config_path), "mode2"
+        )
 
         workbook_path = nonconflicting_path(self.output_root / f"{dated_attachment_output_stem(self.input_package)}-清单.xlsx")
         wb = Workbook()
-        
+
         # --- Sheet 1: 审核报告 ---
         sheet = wb.active
         sheet.title = "审核报告"

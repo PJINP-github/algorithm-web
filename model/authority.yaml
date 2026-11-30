@@ -828,6 +828,19 @@ Admin_Jobs:
 Offline_Algorithm_Config:
   config_file: config-1.yaml
 
+# === patch-offline-engine ===
+# 离线包工具（离线审核）使用哪个实现：
+#   python = model/Offline_Package_Organization-tag-0.0.12+python（原版，功能完整）
+#   rust   = model/Offline_Package_Organization-rust-1.0.0（Rust 审核服务）
+# 修改后需重启服务生效。
+# rust 版支持：单包审核、标记/异常/改识别/检索/换图/明细、历史库与 detail 回填、导出与下载。
+# rust 版暂不支持：多包合并、拆包、设备配置清单、标定/叠加图、result-2 比对。
+Offline_Engine:
+  version: python
+  # 相对项目根目录；留空则使用 rust 模型目录下的 offline_review.exe
+  rust_executable: model/Offline_Package_Organization-rust-1.0.0/offline_review.exe
+# === /patch-offline-engine ===
+
 # === patch-log-filter-config ===
 # 运行日志过滤配置。
 # enabled:        false 时所有日志原样显示（不过滤）
@@ -1030,8 +1043,6 @@ Offline_Review:
   # === /patch-auto-abnormal ===
   # === patch-auto-abnormal ===
   # 开启 map@50 自动登记“偏移”：当异常点位的 IoU 小于此阈值时自动认定
-  auto_abnormal:
-    auto_offset_iou_threshold: 0.8
   # === /patch-auto-abnormal ===
   # === /patch-abnormal-hotkey ===
   # === /patch-detail-iou ===

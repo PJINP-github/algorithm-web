@@ -59,6 +59,8 @@ pub struct AuthorityConfig {
     administrator: HashMap<String, bool>,
     #[serde(rename = "Offline_Algorithm_Config", default)]
     offline_algorithm_config: OfflineAlgorithmConfig,
+    #[serde(rename = "Offline_Engine", default)]
+    offline_engine: OfflineEngineConfig,
     #[serde(rename = "Workload_Record", default)]
     workload_record: WorkloadRecordConfig,
     #[serde(rename = "Network", default)]
@@ -793,6 +795,10 @@ impl AuthorityConfig {
     pub fn workload_record(&self) -> &WorkloadRecordConfig {
         &self.workload_record
     }
+    pub fn offline_engine(&self) -> &OfflineEngineConfig {
+        &self.offline_engine
+    }
+
     pub fn network(&self) -> &NetworkConfig {
         &self.network
     }
@@ -965,6 +971,7 @@ impl AuthorityConfig {
             weekly_summary_owner_map: HashMap::new(),
             trueno_points: TruenoPointConfig::default(),
             offline_algorithm_config: OfflineAlgorithmConfig::default(),
+            offline_engine: OfflineEngineConfig::default(),
             workload_record: WorkloadRecordConfig::default(),
             network: NetworkConfig::default(),
             administrator,
@@ -1742,6 +1749,41 @@ pub struct OfflineAlgorithmConfig {
     #[serde(default)]
     pub config_file: String,
 }
+
+// === patch-offline-engine ===
+/// 离线包工具（离线审核）实现选择：python（原版）或 rust（Rust 审核服务）。
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct OfflineEngineConfig {
+    #[serde(default = "default_offline_engine_version")]
+    pub version: String,
+    #[serde(default)]
+    pub rust_executable: String,
+}
+
+fn default_offline_engine_version() -> String {
+    "python".to_owned()
+}
+
+impl Default for OfflineEngineConfig {
+    fn default() -> Self {
+        Self {
+            version: default_offline_engine_version(),
+            rust_executable: String::new(),
+        }
+    }
+}
+
+impl OfflineEngineConfig {
+    pub fn uses_rust(&self) -> bool {
+        self.version.trim().eq_ignore_ascii_case("rust")
+    }
+
+    pub fn executable(&self) -> Option<&str> {
+        let value = self.rust_executable.trim();
+        (!value.is_empty()).then_some(value)
+    }
+}
+// === /patch-offline-engine ===
 
 impl OfflineAlgorithmConfig {
     pub fn config_file(&self) -> Option<&str> {
