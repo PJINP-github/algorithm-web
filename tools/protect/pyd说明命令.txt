@@ -1,0 +1,6 @@
+python -m py2pydso file -i your_script.py
+
+
+
+1.py文件不用 数字和特殊字符 -之类的
+2.不能直接python调用，得被调用。

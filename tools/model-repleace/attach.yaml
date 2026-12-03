@@ -1,0 +1,273 @@
+# =============================================================================
+# model_descriptor 附加替换文件（attach yaml）
+#
+# 位置：与 model_descriptor.yaml 同目录
+# 命名：任意 .yaml / .yml（不是 model_descriptor.yaml 自身）
+# 候选：同目录只取文件名字典序第一个；多余会日志告警
+#
+# 应用顺序（固定）：
+#   1) abilities_replace → 2) base_replace → 3) patch_replace → 4) param_replace
+#
+# 所有段落均为可选；未填写的段落不生效。至少填一段才有意义。
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# 1. abilities_replace —— 整体替换 / 追加能力定义
+#
+#   已存在该能力：整段替换（不做字段级合并）
+#   不存在该能力：追加到 abilities 末尾
+#
+#   结构：
+#     abilities_replace:
+#       ability:
+#         - 能力ID: {完整定义}
+#         - 能力ID: {完整定义}
+#
+#   说明：能力定义中可以引用主 yaml 已经定义好的锚点（如 *pg_param）。
+#         本文件不能自己定义锚点。
+# -----------------------------------------------------------------------------
+
+
+# abilities_replace:
+#   ability:
+#     - light_pgdzsd_mn:
+#         desc: mn屏柜大指示灯状态
+#         pipeline:
+#           1:
+#             base: base_yolo
+#             cls_names: *pg_cls_names
+#             param: *pg_param
+#             patch: light_pgzsd
+#         select_cls:
+#           - dzsd_m
+#           - dzsd_red
+#           - dzsd_green
+#           - dzsd_yellow
+#           - dzsd_white
+#           - dzsd_blue
+#           - dzsd_other
+#         trans_cls:
+#           dzsd_blue: 亮蓝灯
+#           dzsd_green: 亮绿灯
+#           dzsd_m: 指示灯灭
+#           dzsd_other: 指示灯亮
+#           dzsd_red: 亮红灯
+#           dzsd_white: 亮白灯
+#           dzsd_yellow: 亮黄灯
+
+#     - meter_blq_zzjs:
+#         desc: 避雷器指针计数器读数
+#         debug: true
+#         pipeline:
+#           1:
+#             base: base_yolo
+#             cls_names:
+#               0: pointer_counter
+#             param: *ptr_p1_param
+#             patch: ptr_digit_p1
+#             select_cls:
+#               - pointer_counter
+#             trans_cls:
+#               pointer_counter: 表盘
+#           2:
+#             base: base_yolo
+#             cls_names:
+#               0: box_pointer_long
+#               1: box_pointer_short
+#             param: *ptr_p2_param
+#             kpt_names:
+#               - mark_pointer_center
+#               - mark_pointer_black
+#             kpt_dims: 2
+#             patch: ptr_digit_p2
+#             select_cls:
+#               - box_pointer_long
+#             trans_cls:
+#               box_pointer_long: 长指针
+#           3:
+#             base: base_yolo
+#             cls_names:
+#               0: blq_ocr
+#             param: *ptr_p3_param
+#             patch: ptr_digit_p3_obb
+#             select_cls:
+#               - blq_ocr
+#             trans_cls:
+#               blq_ocr: 指针数字
+#           4:
+#             base: base_ppocr
+#             cls_names:
+#               0: blq_ocr
+#             param: *ptr_p4_param
+#             patch: ptr_digit_p4
+#             ocrdict: {"ocrdict": "-0123456789.abc"}
+#             dictionary: algorithm/ptr_digit_p4/cfg_tps_resnet_bilstm_attn.py
+
+
+# -----------------------------------------------------------------------------
+# 2. base_replace —— 替换指定能力、指定 pipeline 的 base 字段
+#
+#   必填：pipeline（整数）、abilities（列表）、base（字符串）
+#   命中且能力/pipeline 存在 → 直接替换字面值
+#   能力或 pipeline 不存在 → 日志 [warn] 跳过，不中断任务
+# -----------------------------------------------------------------------------
+
+# base_replace:
+#   - pipeline: 1
+#     abilities:
+#       - light_pgdzsd_mn
+#       - light_pgxzsd_mn
+#     base: base_yolo
+
+
+# -----------------------------------------------------------------------------
+# 3. patch_replace —— 替换指定能力、指定 pipeline 的 patch 字段
+#
+#   必填：pipeline（整数）、abilities（列表）、patch（字符串）
+#   与 base_replace 同规则：能力/pipeline 不存在则 [warn] 跳过
+# -----------------------------------------------------------------------------
+
+# patch_replace:
+#   - pipeline: 1
+#     abilities:
+#       - light_pgdzsd_mn
+#       - light_pgxzsd_mn
+#     patch: light_pgzsd
+
+
+# -----------------------------------------------------------------------------
+# 4. param_replace —— 替换 param 字段（最常用）
+#
+#   必填：model（字符串）、abilities（列表）；缺 abilities 会报错中断
+#
+#   model 值若以 .pt / .om 结尾 → 剥离扩展名后使用
+#   主 yaml 中该 param 是锚点引用（param: *pg_param）：
+#       改锚点定义行的值，所有引用该锚点的能力同时生效
+#   主 yaml 中该 param 是字面值（param: E2025...73）：
+#       只改该能力该 pipeline 的字面值
+# -----------------------------------------------------------------------------
+
+# param_replace:
+#   - model: E2025070221.E2025070221-007.at-det-pg.m-yolov8det-pg+20260921.73.pt
+#     abilities:
+#       - light_pgdzsd_mn
+#       - light_pgxzsd_mn
+
+#   - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-meter-single+20260920.59.om
+#     pipeline: 1
+#     abilities:
+#       - meter_blq_xl
+#       - meter_byq_zzyw
+
+  # - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-pointer-single+20260920.62.om
+  #   pipeline: 2
+  #   abilities:
+  #     - meter_blq_xl
+  #     - meter_byq_zzyw
+
+  # - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-marks-single+20260920.63.om
+  #   pipeline: 3
+  #   abilities:
+  #     - meter_blq_xl
+  #     - meter_byq_zzyw
+
+  # =============================================================================
+# model_descriptor 附加替换文件（attach yaml）
+# 位置：与 model_descriptor.yaml 同目录
+# 说明：
+#   - 本文件只使用 param_replace 段（不涉及锚点）。
+#   - model 值必须与导入文件夹里的 .pt 文件名 stem 完全一致（去掉 .pt 后缀）。
+#   - 文件名均已用下划线（_），与目录清单一致。
+# =============================================================================
+
+param_replace:
+  # ========== 1. CT_PT油位窗读数 ==========
+  - model: E2025070221.E2025070221-007.at-lrm.m-lrm-pose-meter_20261013.17.pt
+    pipeline: 1
+    abilities:
+      - meter_ct_pt
+
+  # ========== 2. SF6气压表读数 ==========
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-meter-single_20261020.64.pt
+    pipeline: 1
+    abilities:
+      - meter_sf6_qy
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-pointer-single_20261020.67.pt
+    pipeline: 2
+    abilities:
+      - meter_sf6_qy
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-marks-single_20261020.67.pt
+    pipeline: 3
+    abilities:
+      - meter_sf6_qy
+
+  # ========== 3. 其他型储能指示 ==========
+  - model: E2025070221.E2025070221-007.at-det-fhzcn.m-yolov8det-fhzcn_20261020.59.pt
+    pipeline: 1
+    abilities:
+      - switch_cn_other
+
+  # ========== 4. 其他型分合指示 ==========
+  - model: E2025070221.E2025070221-007.at-det-fhzcn.m-yolov8det-fhzcn_20261011.58.pt
+    pipeline: 1
+    abilities:
+      - switch_fh_other
+
+  # ========== 5. 套管指针油位计读数 ==========
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-meter-single_20261020.64.pt
+    pipeline: 1
+    abilities:
+      - meter_tgywj
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-pointer-single_20261020.67.pt
+    pipeline: 2
+    abilities:
+      - meter_tgywj
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-marks-single_20261020.67.pt
+    pipeline: 3
+    abilities:
+      - meter_tgywj
+
+  # ========== 6. 数显避雷器滚轮计数器读数 ==========
+  - model: E2025070221.E2025070221-007.at-dm-common.m-dm-seg-meter-common_20261022.64.pt
+    pipeline: 1
+    abilities:
+      - meter_digital_blqgl
+  - model: E2025070221.E2025070221-007.at-dm-common-paddleocr.m-dm-ocr-meter-common-paddleocr_20261023.63.pt
+    pipeline: 2
+    abilities:
+      - meter_digital_blqgl
+
+  # ========== 7. 有载调压档位表读数 ==========
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-meter-single_20261020.64.pt
+    pipeline: 1
+    abilities:
+      - meter_yzty_dw
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-pointer-single_20261020.67.pt
+    pipeline: 2
+    abilities:
+      - meter_yzty_dw
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-marks-single_20261020.67.pt
+    pipeline: 3
+    abilities:
+      - meter_yzty_dw
+
+  # ========== 8. 避雷器泄漏电流表读数 ==========
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-meter-single_20261020.64.pt
+    pipeline: 1
+    abilities:
+      - meter_blq_xl
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-pointer-single_20261020.67.pt
+    pipeline: 2
+    abilities:
+      - meter_blq_xl
+  - model: E2025070221.E2025070221-007.at-pmcnc-single.m-pmcnc-pose-marks-single_20261020.67.pt
+    pipeline: 3
+    abilities:
+      - meter_blq_xl
+
+  # ========== 9. 隔离开关状态识别 ==========
+  - model: E2025070221.E2025070221-007.at-det-isolator.m-yolov8det-isolator_20261020.29.pt
+    pipeline: 1
+    abilities:
+      - isolator_glkg
