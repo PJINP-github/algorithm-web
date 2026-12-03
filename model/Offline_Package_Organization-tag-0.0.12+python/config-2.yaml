@@ -1,0 +1,702 @@
+# 拆包阈值：N 模式下总图片数超过该值时，会按 algoType / 阈值拆成多个包。
+split_limit: 3500
+
+# result-2.xlsx 算法类别比对源文件。
+result2_xlsx_path: '../Weekly-Report-Print-tag-0.0.8+python/date_review/0Work/result-2.xlsx'
+
+# 上面路径失效时的补充搜索位置（按顺序，支持 * 通配，相对本配置文件所在目录）。
+# 只采用「该站点在 result-2.xlsx 里确实有算法明细」的文件；'-'、'10个' 这类占位/统计值不算明细，
+# 都不会参与算法差异比对。命中后会按修改时间新→旧挑选。
+result2_xlsx_search_paths:
+  - '../Weekly-Report-Print-tag-0.0.8+python/date_review/0Work/result-2.xlsx'
+  - '../Weekly-Report-Print-tag-0.0.8+python/date_review/portal_data/*/result-2.xlsx'
+  - '../../sources/Inventory_folder/weekly/*/result-2.xlsx'
+  - '../../sources/produced/weekly/*/work/result-2.xlsx'
+
+
+# result-2.xlsx 算法名称到清单算法名称的兼容匹配。
+# target 是清单中的算法名称，matches 是 result-2.xlsx 中允许的写法。
+result2_algorithm_mapping_rules:
+  - target: 接地刀闸状态
+    matches:
+      - 接地刀闸状态
+      - 接地刀闸状态识别
+      - 接地刀闸
+  - target: 外观识别
+    matches:
+      - 外观识别
+  - target: mn屏柜小指示灯状态
+    matches:
+      - mn版屏柜小指示灯
+      - mn版屏柜小指示灯状态
+      - mn屏柜小指示灯
+  - target: mn屏柜大指示灯状态
+    matches:
+      - mn版屏柜大指示灯
+      - mn版屏柜大指示灯状态
+      - mn屏柜大指示灯
+  - target: 屏柜旋钮把手状态
+    matches:
+      - 屏柜旋钮把手状态
+      - 屏柜旋钮把手
+  - target: 避雷器滚轮计数器读数
+    matches:
+      - 避雷器滚轮计数器读数
+      - 避雷器滚轮计数器
+  - target: 避雷器指针计数器读数
+    matches:
+      - 避雷器指针计数器读数
+      - 避雷器指针计数器
+  - target: 避雷器泄露电流表读数
+    matches:
+      - 避雷器泄露电流表读数
+      - 避雷器泄漏电流表读数
+      - 避雷器泄露电流表
+  - target: SF6气压表读数
+    matches:
+      - SF6气压表读数
+      - SF6气压表
+  - target: 变压器油温表读数
+    matches:
+      - 变压器油温表读数
+      - 变压器油温表
+  - target: 变压器指针油位表读数
+    matches:
+      - 变压器指针油位表读数
+      - 变压器指针油位表
+  - target: 变压器管式油位计读数
+    matches:
+      - 变压器管式油位计读数
+      - 变压器管式油位计
+      - 管式油位计
+  - target: 其他型分合指示
+    matches:
+      - 其他型分合指示
+      - 其他型分合
+  - target: 其他型储能指示
+    matches:
+      - 其他型储能指示
+      - 其他型储能
+  - target: 隔离开关状态识别
+    matches:
+      - 隔离开关状态识别
+      - 隔离开关状态
+  - target: 电流电压表
+    matches:
+      - 电流电压表
+      - 电流电压表读数
+  - target: 有载调压档位表读数
+    matches:
+      - 有载调压档位表读数
+      - 有载调压档位表
+  - target: mn屏柜保护压板状态
+    matches:
+      - mn版屏柜保护压板状态
+      - 屏柜保护压板状态
+  - target: mn屏柜空开状态
+    matches:
+      - mn版屏柜空开状态
+      - 屏柜空开状态
+  - target: 避雷器滚轮计数器读数
+    matches:
+      - 数显避雷器滚轮计数器读数
+
+# Web 审核导出时，是否把“问题图片”也保留在 accuracy 的 imagesData 中。
+# y=保留，n=不保留。
+save_problem_images: y
+
+# 排序规则：recognition 为空字符串时，是否排到当前 algoType 的最后。
+empty_recognition_last: y
+
+# 排序规则：是否在同一个 algoType 内，把相同 recognition 的图片聚到一起。
+cluster_by_recognition: y
+
+# Web 修改识别结果时，输入框默认只显示前后几个字符
+recognition_edit_show_chars: 5
+
+# Web 默认图片缩放比例。1 表示完整适配显示；大于 1 会默认放大。
+default_zoom: 1
+# === patch-draw-calib-default ===
+# 是否默认使用 OpenCV 绘制的标定框图，true 为默认显示标定图，false 为默认原图。
+Draw_a_calibration_box_in_OpenCV: true
+# === /patch-draw-calib-default ===
+
+# === patch-overlay-image-mode ===
+# 标注页主图模式（仅对含 detail_*.zip 的离线包生效）：
+#   default —— 底图用 image_result_*.zip 的平台渲染图，放大后叠加黄色小目标框
+#   overlay —— 底图用 detail 包内原图，叠加小目标框 + 推理大框 + 标定框（默认）
+#   plain   —— 同 default 底图，但不画任何识别框
+Annotation_Image_Mode: overlay
+# default 模式的放大倍数（1 = 不放大）；底图与框一起放大，坐标不变形。
+Annotation_Image_Zoom: 1.5
+# default 模式输出图的最大宽度（像素），用于控制内存占用与图片体积。
+Annotation_Image_Max_Width: 2880
+# === /patch-overlay-image-mode ===
+
+# === patch-overlay-label-font ===
+# 小目标黄框的文字字号：字号 = 图宽 × (框宽/图宽) × 该系数，再受下面最小/最大值限制。
+# 框越小字号越小，避免黄字过大遮蔽图像里要看的设备。
+Annotation_Label_Font_Scale: 0.7
+Annotation_Label_Font_Min: 12
+Annotation_Label_Font_Max: 36
+# === /patch-overlay-label-font ===
+
+# === patch-calib-box-color ===
+# 标注页标定框（OpenCV 绘制）颜色：blue / green / red / yellow / purple，或 #RRGGBB。
+calib_box_color: "#1F84DD"
+# 标定框线宽（像素）。
+calib_box_thickness: 2
+# === /patch-calib-box-color ===
+
+# === patch-gray-problem-image ===
+# 黑白图片自动判定（CV 分析，与 recognition 无关）。
+# 启用后：底图基本无彩色的点位（含「底图黑白、只有平台画的红/绿色推理框」）
+# 直接判为「问题图片」并已确认，同时排到该类别需要人工判定的顺序之后，
+# 且不做 ONNX 推理、不画识别框，避免人工浪费精力。
+# 人工已判定「对/错」的点位不会被覆盖，只把仍未判定的置为「问题图片」。
+# 底图来源：带 detail_*.zip 用 detail 内原图，不带则用 image_result_*.zip 平台图。
+# 判定：剔除红/绿框线后，画面几乎全部无彩（gray_ratio 高）+ 没有成片/明显的彩色
+# （strong_ratio、high_chroma_ratio 都很低）→ 才判为「黑白问题图片」。
+# 严格模式（宁可漏检，不可误判）：画面里只要有成片的彩色——黄色铭牌、红/橙指示灯排、
+# 亮蓝 LCD 屏、彩色按钮——就按正常彩色图走原流程，哪怕这些彩色只占 1%~2% 面积。
+gray_problem_image:
+  enabled: false
+  # chroma(=max(R,G,B)-min(R,G,B)) <= 该值，视作无彩（黑白）像素
+  chroma_tolerance: 18
+  # 无彩像素占（剔除红/绿推理框后）的比例下限：画面几乎全部灰白
+  gray_ratio: 0.92
+  # chroma >= 该值才算「有彩」；低于它的只是轻微偏色，不当彩色看
+  strong_chroma: 40
+  # 「有彩」像素占比上限：超过 1% 说明画面里已有成片彩色，按正常彩色图处理
+  max_strong_ratio: 0.01
+  # chroma >= 该值才算「明显彩色」（铭牌黄、指示灯亮、亮屏蓝）
+  high_chroma: 60
+  # 「明显彩色」像素占比上限：0.03%（640 边长约 69 像素）
+  # 真黑白图只剩 JPEG 色度噪声（实测 0%~0.04%）；
+  # 灰白柜体上带一块黄色铭牌/一排红灯就到 0.1% 以上，按正常彩色图处理
+  max_high_chroma_ratio: 0.0003
+  # 成片彩色检测：对红/绿像素先腐蚀 solid_erode 次，滤掉平台推理框的细线（2~4 像素宽），
+  # 剩下的就是实心彩色块（红色按钮、指示灯、黄色铭牌）
+  solid_erode: 3
+  # 成片彩色块占比上限：0.002%（640 边长约 5 像素）——等同于「画面里不允许有成片彩色」。
+  # 真黑白图实测 0%；灰白柜体 + 三个红按钮的正常彩照约 0.7%，按正常彩色图处理
+  max_solid_ratio: 0.00002
+  # 红/绿（推理框）像素占比上限，超过说明本身就是彩色图
+  max_box_ratio: 0.25
+  # 分析前缩放的最长边（像素），越小越快
+  analysis_side: 640
+  # 只对这些算法类别生效（白名单）；留空 [] 表示全部类别都适用。
+  # 支持 * 通配，例如 light_* 表示全部 light 开头的类别。
+  # 未列出的类别一律走原有流程：不做黑白分析、不判问题图片、正常推理与画框。
+  include_algo_types:
+    - light_pgdzsd_mn
+    - light_pgxzsd_mn
+    - meter_digital_dlb
+    - meter_digital_blqgl
+    - meter_digital_dyb
+    - meter_digital_ylb
+    - meter_kgg_envTemp
+    - meter_kgg_envHum
+    - meter_digital_xl_lastA
+    - meter_digital_xl_times
+  # 额外排除的类别（优先级高于白名单，一般留空）。
+  exclude_algo_types: []
+# === /patch-gray-problem-image ===
+
+# Web 是否显示“按时点击”按钮和 ms 下拉框。
+# 只有 yes 才显示；其他值都会隐藏且禁用，避免客户看到。
+show_auto_click: yes
+
+# Web 是否显示“一键为对”按钮。
+# 只有 yes 才显示；按钮只会把当前 algoType 类别全部判定为“对”，然后跳到下一个类别。
+show_mark_all_correct: yes
+
+# 导出前是否提示「存在异常点位」。
+# yes：还有未处理的异常点位时，首次点击「导出压缩」只弹提示（3 秒倒计时），15 秒内再点一次才真正导出。
+# no ：不弹提示、不做冷却，点击「导出压缩」直接导出。
+export_confirm_abnormal: yes
+
+# 导出包（模式 1/M、2/H）是否保留 detail_*.zip。
+# no ：默认不保留。导出时 recognition 已按历史库/detail 文本回填到 accuracy.json，下游不再依赖 detail 包。
+# yes：原样把 detail_*.zip 一起带出（需要保留录入详情时开启）。
+export_keep_detail_zip: no
+
+# 辅助原图包 orig_images-*.zip 的导出范围（只有含 detail_*.zip 的包才会生成）：
+# 0 = 只导出判定为「错」(auditStatus=2) 的点位（默认）
+# 1 = 只导出判定为「问题图片」(auditStatus=3) 的点位，含偏移/模糊/遮掩三对象标记
+# 2 = 「错」和「问题图片」都导出
+orig_images_export_mode: 0
+
+# Web“按时点击”的可选时间，单位 ms；页面默认选择第一项。
+auto_click_times_ms:
+  - 450
+  - 750
+  - 950
+
+# Web 点位名称显示规则：命中这些字符串时，命中的文字显示为红色。
+point_name_red_keywords:
+  - 电源
+  - 同信
+  - 对时
+  - 备用
+  - 故障
+  - 负载
+  - 合位
+  - 动作
+  - 低压
+  - 重合闸
+  - 分位
+  - 运行
+  - 告警
+  - 指示位置
+
+recognition_red_keywords:
+  - 失败
+  - 为空
+  - 未识别
+
+# Web 默认判错规则：未标注图片的 recognition 命中这些字符串时，页面默认选中“错”。
+# 开启“按时点击”后，命中项到时间会自动保存为“错”并跳到下一张。
+default_wrong_keywords:
+  - 失败
+
+# Web 默认问题图片规则：未标注图片的 recognition 命中这些字符串时，页面默认选中“问题图片”。
+# 优先级高于 default_wrong_keywords；开启“按时点击”后，命中项会自动保存为“问题图片”。
+default_problem_keywords:
+  - 分析为空
+  - 设备不在线
+
+# 问题图片清单.xlsx 额外收录规则。
+# 默认 n：只收录人工/自动判定为“错”和“问题图片”的点位。
+# 设置 y 后，会额外把 recognition 命中 extra_xlsx_recognition_keywords 的点位也写入清单。
+extra_xlsx_recognition_enabled: n
+
+# 清单是否显示 auditStatus=1 的“算法正常”点位。
+# 只有 yes 才显示，且固定排在“算法不准”与“问题图片”之后。
+show_algorithm_normal: no
+
+# 清单图片宽度小于 8 厘米时，是否按比例放大到 8.41 厘米。
+checklist_image_width_enabled: yes
+
+# extra_xlsx_recognition_enabled: y 时生效。
+# 非空字符串表示 recognition 包含该子字符串；"" 表示 recognition 为空。
+extra_xlsx_recognition_keywords:
+  - ""
+
+# 导出 newwrap/newkeywords.txt 的分组关键字。
+# 非空字符串表示 recognition 包含该子字符串；"" 表示 recognition 为空。
+newkeywords:
+  - 失败
+  - 为空
+  - 未识别
+  - ""
+  - 设备不在线
+
+# Y/N/M 前置归并时的关键字排序和命中图片复制规则。
+# recognition 命中这些字符串的图片会排到最后，并复制到 output 下的 image_日期 文件夹。
+keywords:
+  - 失败
+  - 为空
+  - 未识别
+
+# Web hotkey settings. Values use browser KeyboardEvent.key names.
+# Defaults keep original behavior: arrows move/mark, 0 marks correct, 2 toggles auto click.
+web_hotkeys:
+  previous: ArrowLeft
+  next: ArrowRight
+  correct: "0"
+  problem: ArrowUp
+  wrong: ArrowDown
+  auto_click_toggle: "2"
+
+# Web: show same-recognition batch mark button and result dropdown only when yes.
+show_mark_same_recognition: yes
+
+# Web 点位名称末端显示配置。
+End_open: true
+End_characters: 7
+End_character_color: green
+
+# 清单“解决方案”匹配规则。
+# 判断情况和识别结果均按完整文本匹配。
+Assess_the_situation:
+  - situation: 算法不准
+    Recognitio_Result:
+      Result: 识别为空
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
+
+
+  - situation: 算法不准
+    Recognitio_Result:
+      Result: 未识别
+      resolve: 算法涉入
+
+  - situation: 算法不准
+    Recognitio_Result:
+      Result: 正常
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
+
+  - situation: 算法不准
+    Recognitio_Result:
+      Result: 分析失败
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
+
+  - situation: 算法不准
+    Recognitio_Result:
+      Result: 未发现异常
+      resolve: 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
+
+  - situation: 问题图片
+    Recognitio_Result:
+      Result: 分析失败
+      resolve: 1.图片存在模糊、黑白等影响识别因素
+
+
+  - situation: 问题图片
+    Recognitio_Result:
+      Result: 识别为空
+      resolve: 1.图片存在遮掩、偏移、模糊、黑白等影响识别因素
+
+
+  - situation: 问题图片
+    Recognitio_Result:
+      Result: 无分析结果
+      resolve: 1.算法存在识别目标，但是系统无输出结果 2.尝试预置位重新验证
+
+  - situation: 问题图片
+    Recognitio_Result:
+      Result: 算法调用超时
+      resolve: 1.系统偶发性异常或算法并发数不够,需要重新预置位验证
+
+
+  - situation: 问题图片
+    Recognitio_Result:
+      Result: 未识别
+      resolve: 1.图片存在模糊或黑白等无法识别情况，需要现场人员处理
+
+
+
+# 清单“负责人”匹配规则。
+# recognition 命中关键字时写入负责人；负责人只能是：算法调试、现场调试、误报无需调试。
+responsible_rules:
+  设备不在线: 
+  未识别: 
+  失败: 
+  为空: 
+
+# 算法别名映射规则。
+# matches 中的算法 ID 显示为对应的 target；未匹配的算法保留原始名称。
+mapping_rules:
+  - target: mn屏柜大指示灯状态
+    matches:
+      - light_pgdzsd_mn
+  - target: mn屏柜小指示灯状态
+    matches:
+      - light_pgxzsd_mn
+  - target: mn屏柜保护压板状态
+    matches:
+      - switch_pgbhyb_mn
+  - target: mn屏柜空开状态
+    matches:
+      - switch_pgkqkg_mn
+  - target: SF6气压表读数
+    matches:
+      - meter_sf6_qy
+  - target: 变压器油温表读数
+    matches:
+      - meter_byq_yw
+  - target: 指针压力表
+    matches:
+      - meter_zz_ylb
+  - target: 变压器指针油位表读数
+    matches:
+      - meter_byq_zzyw
+  - target: 避雷器泄露电流表读数
+    matches:
+      - meter_blq_xl
+  - target: 电流电压表
+    matches:
+      - meter_dldyb
+  - target: 有载调压档位表读数
+    matches:
+      - meter_yzty_dw
+  - target: 变压器油枕油位视窗读数
+    matches:
+      - meter_byq_yzywsc
+  - target: CT_PT油位窗读数
+    matches:
+      - meter_ct_pt
+  - target: 套管油位窗读数
+    matches:
+      - meter_tgywc
+  - target: 避雷器指针计数器读数
+    matches:
+      - meter_blq_zzjs
+  - target: LED数值显示器读数
+    matches:
+      - meter_digital_led
+  - target: LCD数值显示器读数
+    matches:
+      - meter_digital_lcd
+  - target: 有载调压表调节次数表
+    matches:
+      - meter_digital_yztygl
+  - target: 隔离开关状态识别
+    matches:
+      - isolator_glkg
+  - target: 接地刀闸状态
+    matches:
+      - isolator_jddz_p
+  - target: 屏柜旋钮把手状态
+    matches:
+      - switch_pgxnbs_p
+  - target: 其他型分合指示
+    matches:
+      - switch_fh_other
+  - target: 其他型储能指示
+    matches:
+      - switch_cn_other
+  - target: 外观识别
+    matches:
+      - all_qxsb
+  - target: 越线闯入
+    matches:
+      - yxcr
+  - target: 未穿安全帽
+    matches:
+      - wcaqm
+  - target: 火灾烟雾
+    matches:
+      - hzyw
+  - target: 吸烟
+    matches:
+      - xy
+  - target: 变压器管式油位计读数
+    matches:
+      - meter_gsywj
+  - target: 数显电流表
+    matches:
+      - meter_digital_dlb
+  - target: 避雷器滚轮计数器读数
+    matches:
+      - meter_digital_blqgl
+  - target: 数显电压表
+    matches:
+      - meter_digital_dyb
+  - target: 数显压力表
+    matches:
+      - meter_digital_ylb
+  - target: 数显温度读数
+    matches:
+      - meter_kgg_envTemp
+  - target: 数显湿度读数
+    matches:
+      - meter_kgg_envHum
+  - target: 数显避雷器泄漏电流实时值
+    matches:
+      - meter_digital_xl_lastA
+  - target: 数显避雷器动作次数
+    matches:
+      - meter_digital_xl_times
+  - target: 未穿工装
+    matches:
+      - wcgz
+  - target: 人员闯入
+    matches:
+      - person
+  - target: 明火
+    matches:
+      - fire
+  - target: 烟雾
+    matches:
+      - smoke
+  - target: 未穿安全带
+    matches:
+      - wcaqd
+  - target: 物品遗漏
+    matches:
+      - wpyl
+  - target: 渗漏油地面油污
+    matches:
+      - sly_dmyw
+  - target: 反置_变压器指针油位表读数
+    matches:
+      - meter_byq_zzyw_reverse
+  - target: 其他非图像算法类别
+    matches:
+      - unknown
+  - target: 套管液位计
+    matches:
+      - meter_tgywj
+
+# 清单“解决方案”列的下拉选项，按此处顺序显示。
+solution_optional:
+  - 1.算法精度限制，重新采集图片交予算法训练，预计下周更新优化
+  - 1.确定预置位标定是否正常 2.确保标定无问题的前提下，重新采集图片交予算法训练，预计下周更新优化
+  - 1.图片存在模糊等影响识别因素 2.轻度模糊可以尝试重新采集，解决稍微模糊时的识别准确率，但是最好直接解决模糊问题，避免偶发性无法捕获图像目标
+  - 1.偏移，想办法调整角度，尽可能正面面对识别对象 2.重新标定 3.仍无法识别再采集图片重新训练，但识别效果因为角度不好，缺失识别对象可能识别效果不好
+  - 1.摄像头聚焦不清、遮掩或显示屏不显示又或黑白等图片内无识别对象性质问题，需要现场及时处理
+  - 1.现场存在人为操作失误（误动云台/预置位、碰动设备或柜门等） 2.核实并恢复设备与预置位原状态，规范现场操作后重新识别验证，必要时重新采集图片
+  - 1.距离过远，需要识别对象占据图像80%以上大小，避免过小无法捕获识别对象或识别条件等算法识别必要因素
+  - 1.系统偶发性异常或算法并发数不够、需要重新预置位验证
+  - 1.优先更新最新算法模型，用于验证，无效后再采集针对优化
+  - 1.算法存在识别目标，但是系统无输出结果 2.尝试预置位重新验证
+
+
+# 清单“核算报告”单元格（B7）是否附上算法差异对比。
+# yes=对比 accuracy.json 的 algoType 与 result-2.xlsx 的算法小类；
+#     “本次新添加 算法：中文名[algoType]...”
+#     “未补充算法：中文名[algoType]...”
+# no=不追加（默认）
+show_algorithm_diff_in_report: yes
+
+
+# === patch-inference-focus ===
+# ONNX 推理辅助聚焦配置（仅用于审核页面显示，不影响最终导出原图）。
+inference:
+  # 是否启用推理聚焦
+  enabled: true
+  # ONNX 模型路径（相对项目根目录）
+  model_path: sources/onnxmodel/best_202610090923.onnx
+  # 需要推理的 algoType 列表（只对这些类别的图片做推理）
+  infer_algo_types:
+    - light_pgdzsd_mn
+    - light_pgxzsd_mn
+    - switch_pgbhyb_mn
+    - switch_pgkqkg_mn
+    - meter_tgywc
+    - meter_blq_zzjs
+    - meter_digital_led
+    - meter_digital_lcd
+    - meter_digital_yztygl
+    - isolator_glkg
+    - isolator_jddz_p
+    - switch_pgxnbs_p
+    - switch_fh_other
+    - switch_cn_other
+    - meter_digital_dlb
+    - meter_digital_blqgl
+    - meter_digital_dyb
+    - meter_digital_ylb
+    - meter_kgg_envTemp
+    - meter_kgg_envHum
+    - meter_digital_xl_lastA
+    - meter_digital_xl_times
+  # 推理阈值
+  confidence_threshold: 0.35
+  nms_threshold: 0.45
+  input_size: 512
+  # 是否在渲染图上绘制检测框（框线）；false 只隐藏框线，recognition / 点位名仍会绘制
+  draw_boxes: true
+  # 是否在渲染图上绘制 recognition 文字
+  draw_recognition: true
+  draw_pointName: true
+  # 点位名称绘制位置：
+  #   top_left (默认)：绘制在左上角，在 recognition 文字后空两格的位置。
+  #   bottom_left：绘制在框内左下角。
+  #   top_right：绘制在框内右上角。
+  pointName_position: "top_left"
+  # 颜色（#RRGGBB）
+  recognition_color: '#FFD700'
+  box_color_green: '#00FF00'
+  box_color_red: '#FF0000'
+  box_line_width: 2
+  # 聚焦比例：框(含框上方 recognition 文字)最高占视口的比例，0.75 = 75%
+  # 宽、高任一都不会超过这个比例
+  focus_ratio: 0.58
+# === patch-offline-direct-execution ===
+# 强制直接判定为对应结果的白名单。当启用 recheck_wrong_and_problem 时，
+# 只要当前 recognition 命中以下关键字，无论历史库是否有记录，直接判定并已确认。
+direct_execution_of_the_problem_image:
+  - 算法调用超时
+  - 算法异常
+direct_execution_of_the_error:
+  - 未识别
+
+
+# === patch-auto-abnormal ===
+auto_abnormal:
+  enabled: true                     # 总开关，false 表示全部关闭
+  auto_offset_threshold: 0.8        # 当 map@50 < 0.8 时，自动登记“偏移”
+  # auto_blur_threshold: 0.5        # 预留：以后可能加的模糊自动登记
+  # auto_cover_threshold: 0.3       # 预留：以后可能加的遮掩自动登记
+
+# 清单导出样式：classic 为老版核算报告，mode2 为分 Sheet 的统计报表
+checklist_style: mode2
+mode2_box_color: "#1F84DD"
+mode2_box_thickness: 5
+
+# === patch-checklist-image-compress ===
+# 清单.xlsx 中嵌入图片（原图、推理图 / 问题图片）的压缩设置。
+# mode2（审核报告）与 classic（核算报告）两种清单都按此配置处理。
+checklist_image_compress:
+  # 1. 是否采用压缩：true=按下方规则处理，false=直接嵌入原图（体积最大，画质原样）
+  enabled: true
+  # 2. 嵌入格式：png=无损压缩（画质无损，推荐）/ jpeg、webp=有损压缩
+  format: png
+  # 3. 无损压缩级别 0-9（仅 format=png 生效）：越大体积越小、写入越慢，6 为体积/速度平衡点
+  compress_level: 2
+  # 4.（兼容旧配置）有损压缩算法与质量：仅当 format=jpeg/webp 时生效
+  algorithm: jpeg
+  quality: 32
+  # 5. 最大边长（像素），超过则先等比缩放；Excel 单元格仅按固定尺寸显示，1600 已足够
+  max_side: 800
+  # 6. mode2（审核报告）专用缩略图策略：清单里的图片只作缩略图查看，
+  #    用 JPEG 极限压缩（尺寸缩小 + 低质量 + 4:2:0 色度抽样），优先压小 xlsx 体积。
+  #    仅 checklist_style: mode2 生效；classic（核算报告）仍按上面 1-5 项处理。
+  mode2:
+    # 是否启用该子策略；false 时 mode2 退回上面 1-5 项的设置
+    enabled: true
+    # 嵌入格式：jpeg=体积最小（推荐）/ webp / png
+    format: jpeg
+    # 压缩质量 1-100：越小体积越小，建议 35-55（缩略图只需看清轮廓与色块）
+    quality: 35
+    # 最大边长（像素）：清单里图片仅显示约 200x150，480 已足够清晰
+    max_side: 480
+# === /patch-checklist-image-compress ===
+
+# === patch-checklist-chart ===
+# 算法统计子表的图表显示参数（堆叠直方图 / 饼图）。
+checklist_chart:
+  # 是否显示轴标签（算法类别/算法状态个数）与图标题（false=按需求隐藏中文字样）
+  show_labels: false
+  show_title: false
+  # 图例位置：inside_top_left图内左上 inside_top_right=图内右上 / outside=图外右侧 / none=不显示
+  legend_position: inside_top_left
+  # 堆叠图 X 轴排序：count=按记录总数从左到右递增 / accuracy=按准确率升序
+  sort_x_by: count
+  # 状态颜色自下而上由淡到鲜艳（准确淡、越往上的偏移/遮掩越鲜艳）
+  color_gradient: true
+  # 图例条目按状态总量从少到多排列
+  legend_sort_by_count: false
+  # 三维化显示效果：堆叠柱 3D / 饼图伪 3D
+  bar_3d: false
+  pie_3d: false
+  # 堆叠柱宽度（0~1，1=相邻柱贴合）
+  bar_width: 0.6
+  # 堆叠层之间的间隔（背景色缝宽，单位 pt；0 或删除该行 = 不留缝，仅 2D 生效）
+  bar_gap: 0
+  # 柱子边界线粗细（pt）与颜色：默认黑色细边，可用颜色名或 6 位十六进制（带不带 # 均可）
+  bar_edge_width: 0.8
+  bar_edge_color: black
+  # 不同颜色之间的内部隔断线（与边界同色同宽一起画；bar_gap>0 时以留缝代替，避免双线）
+  bar_inner_edge: true
+  # 堆叠柱背景：panel=浅灰面板+白色网格（类 seaborn），none=纯白+虚线网格
+  bar_background: panel
+  bar_background_color: "#EAEAF2"
+  bar_grid_color: "#FFFFFF"
+  # 各状态颜色（堆叠直方图与饼图共用），顺序固定：准确/不准确/偏移/模糊/遮掩/失误/未定义
+  # 可只写前几项，未写的状态沿用内置配色；写全后 color_gradient 不再生效（所见即配置）
+  status_colors: ["#3591CF", "#9C3612", "#EB3F00", "#57857F", "#B6A1DC", "#00796B", "#DDB6A2"]
+  # 图片尺寸（宽, 高）
+  bar_figsize: [11, 6.5]
+  pie_figsize: [8.5, 6.5]
+  # 饼图/图例标签字号（放大以便阅读）
+  pie_labels_fontsize: 15
+  # 饼图标签是否按状态染色（准确/不准确等各用扇区颜色）
+  pie_labels_colored: true
+  # 饼图扇区边界：颜色与粗细（默认黑色，与堆叠柱边界统一；颜色写 none = 不描边）
+  pie_edge_color: black
+  pie_edge_width: 1.0
+
+export_confirm_abnormal: no

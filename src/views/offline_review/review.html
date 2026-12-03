@@ -1,0 +1,3672 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>巡视点位确认</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10151b;
+      --panel: #19222c;
+      --panel-strong: #202c38;
+      --line: #334150;
+      --text: #eef3f8;
+      --muted: #9eacba;
+      --green: #57d38c;
+      --red: #f06d73;
+      --amber: #f2bf67;
+      --blue: #65a9e9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 960px;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.4 "Microsoft YaHei", "Segoe UI", sans-serif;
+    }
+    button, select { font: inherit; }
+    button {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel-strong);
+      color: var(--text);
+      cursor: pointer;
+      padding: 8px 12px;
+    }
+    button:hover:not(:disabled) { border-color: var(--blue); }
+    button:disabled { cursor: not-allowed; opacity: .45; }
+    .app {
+      display: grid;
+      grid-template-rows: 54px minmax(0, 1fr) 58px;
+      gap: 10px;
+      height: 100vh;
+      padding: 10px;
+    }
+    .topbar, .bottombar, .info-panel, .image-panel {
+      border: 1px solid var(--line);
+      background: var(--panel);
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      overflow: hidden;
+    }
+    .brand {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      padding-right: 10px;
+      border-right: 1px solid var(--line);
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .top-stats {
+      display: flex;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-x: auto;
+    }
+    .status-summary {
+      display: flex;
+      gap: 8px;
+      flex: 0 0 auto;
+    }
+    .stat-chip {
+      min-width: 116px;
+      padding: 5px 10px;
+      border: 0;
+      border-left: 3px solid var(--line);
+      background: #151d25;
+      color: var(--text);
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .stat-chip strong { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+    .stat-chip span { color: var(--muted); font-size: 12px; }
+    .stat-chip.done { border-left-color: var(--green); }
+    .stat-chip.active { outline: 1px solid var(--blue); }
+    .summary-chip {
+      min-width: 110px;
+      padding: 5px 10px;
+      border-left: 3px solid var(--line);
+      background: #151d25;
+      white-space: nowrap;
+    }
+    .summary-chip strong { display: block; font-size: 13px; }
+    .summary-chip span { color: var(--muted); font-size: 12px; }
+    .summary-chip.status-1 { border-left-color: var(--green); }
+    .summary-chip.status-2 { border-left-color: var(--red); }
+    .summary-chip.status-3 { border-left-color: var(--amber); }
+    .workspace {
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr) var(--ref-width, 120px);
+      gap: 10px;
+      min-height: 0;
+    }
+    .info-panel {
+      display: flex;
+      min-height: 0;
+      flex-direction: column;
+      padding: 8px;
+      overflow: auto;
+    }
+    .section-title {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 11px;
+      letter-spacing: 0;
+      text-transform: uppercase;
+    }
+    .meta {
+      display: grid;
+      gap: 5px;
+      margin: 0 0 10px;
+    }
+    .meta-row {
+      display: grid;
+      grid-template-columns: 50px minmax(0, 1fr);
+      gap: 6px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid #293540;
+    }
+    .meta-row dt { color: var(--muted); }
+    .meta-row dd { margin: 0; word-break: break-word; }
+    .recognition {
+      margin: 0;
+      padding: 8px;
+      border: 1px solid #394b5d;
+      background: #141c24;
+      color: #f7e7a6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .recognition .hit { color: var(--red); font-weight: 700; }
+    .labels {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+    .labels .label {
+      font-size: 11px;
+      padding: 3px 6px;
+    }
+    .label {
+      border-radius: 4px;
+      padding: 4px 7px;
+      color: var(--muted);
+      background: #27333f;
+    }
+    .label.current { color: var(--text); border: 1px solid var(--blue); }
+    .label.status-1 { color: var(--green); }
+    .label.status-2 { color: var(--red); }
+    .label.status-3 { color: var(--amber); }
+    .auto-click-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0 0 8px;
+      flex-wrap: nowrap;
+    }
+    .auto-click-primary,
+    .auto-click-status {
+      display: contents;
+    }
+    .auto-click-toggle {
+      flex: 0 0 auto;
+      min-height: 26px;
+      padding: 4px 10px;
+      font-size: 12px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--panel-strong);
+      color: var(--text);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .auto-click-toggle.active {
+      border-color: var(--red);
+      background: #3a1c22;
+      color: var(--red);
+    }
+    .auto-click-select {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 26px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 2px 5px;
+      font-size: 12px;
+    }
+
+    .recognition-editor {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 6px;
+    }
+    .recognition-editor input {
+      flex: 1;
+      height: 22px;
+      font-size: 11px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 6px;
+    }
+    .recognition-editor button {
+      padding: 0 8px;
+      height: 22px;
+      font-size: 11px;
+    }
+    
+    .small-btn {
+      font-size: 11px;
+      padding: 2px 6px;
+      min-height: 24px;
+    }
+    .calibration-panel {
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      padding: 6px;
+      margin-bottom: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .calibration-header {
+      display: flex;
+      gap: 4px;
+    }
+    .calibration-point-list {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      max-height: 100px;
+      overflow-y: auto;
+      font-size: 10px;
+    }
+    .calibration-point-item {
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+      text-align: center;
+    }
+    .algo-result-text {
+      background: #141c24;
+      color: #f7e7a6;
+      padding: 4px;
+      font-size: 10px;
+      max-height: 120px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .search-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+    .search-row input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 28px;
+      padding: 0 8px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--panel-strong);
+      color: var(--text);
+      font: inherit;
+    }
+    .search-row button {
+      flex: 0 0 auto;
+      min-height: 28px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    .auto-click-toggle.active {
+      border-color: var(--red);
+      background: #3a1c22;
+      color: var(--red);
+    }
+    .auto-click-select {
+      min-width: 78px;
+      height: 27px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 2px 5px;
+    }
+    .metadata-editor {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin-bottom: 6px;
+    }
+    /* === device-point-name-xlsx === */
+    .device-config-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-bottom: 6px;
+      min-height: 20px;
+    }
+    .device-config-row[hidden] { display: none; }
+    .device-config-state {
+      flex: 1;
+      min-width: 0;
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .device-config-state.ok { color: #57d38c; }
+    .device-config-state.warn { color: #f06d73; }
+    /* === /device-point-name-xlsx === */
+    .metadata-input {
+      width: 100%;
+      height: 20px;
+      padding: 0 4px;
+      font: inherit;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      border-radius: 3px;
+      background: var(--panel-strong);
+      color: var(--text);
+      outline: none;
+      box-sizing: border-box;
+    }
+    .metadata-input::placeholder {
+      color: var(--muted);
+      font-size: 10px;
+    }
+    .metadata-input:focus {
+      border-color: var(--blue);
+    }
+    .status-actions {
+      display: grid;
+      gap: 8px;
+      margin-top: auto;
+    }
+    .status-actions button { min-height: 40px; text-align: left; }
+    .status-actions button.active.status-1 { border-color: var(--green); color: var(--green); }
+    .status-actions button.active.status-2 { border-color: var(--red); color: var(--red); }
+    .status-actions button.active.status-3 { border-color: var(--amber); color: var(--amber); }
+    .save-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .save-row button { flex: 1; }
+    .save-state { color: var(--muted); font-size: 12px; }
+    .image-panel {
+      display: grid;
+      grid-template-rows: 38px minmax(0, 1fr);
+      min-width: 0;
+      min-height: 0;
+    }
+    .image-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--line);
+      color: var(--muted);
+    }
+    .image-recognition {
+      position: relative;
+      flex: 1 1 auto;
+      max-height: 32px;
+      overflow: hidden;
+      text-align: center;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+    .toolbar-point-name,
+    .image-recognition-text {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+    }
+    .toolbar-point-name {
+      left: 8px;
+      width: calc(33.333% - 8px);
+      overflow: hidden;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.2;
+      text-align: left;
+      white-space: nowrap;
+      z-index: 1;
+    }
+    .toolbar-point-name .point-name-hit { color: var(--red); font-weight: 700; }
+    .image-recognition-text {
+      left: 50%;
+      right: auto;
+      transform: translate(-50%, -50%);
+      max-width: 66%;
+      max-height: 24px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+      white-space: nowrap;
+      z-index: 2;
+    }
+    .image-toolbar .tools { display: flex; gap: 6px; }
+    .image-toolbar button { min-width: 34px; padding: 5px 8px; }
+    .image-viewport {
+      display: flex;
+      position: relative;
+      min-height: 0;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      background:
+        linear-gradient(45deg, #151d25 25%, transparent 25%) 0 0 / 24px 24px,
+        linear-gradient(-45deg, #151d25 25%, transparent 25%) 0 0 / 24px 24px,
+        linear-gradient(45deg, transparent 75%, #151d25 75%) 0 0 / 24px 24px,
+        linear-gradient(-45deg, transparent 75%, #151d25 75%) 0 0 / 24px 24px,
+        #111820;
+    }
+    #mainImage {
+      display: block;
+      max-width: 100%;
+      max-height: 100%;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      transform-origin: center center;
+      user-select: none;
+    }
+    .empty {
+      color: var(--muted);
+      text-align: center;
+    }
+    .bottombar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      min-width: 0;
+    }
+    .category-select {
+      min-width: 270px;
+      max-width: 34vw;
+      padding: 8px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel-strong);
+      color: var(--text);
+    }
+    .counter {
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .nav-actions { display: flex; gap: 7px; margin-left: auto; }
+    .export {
+      border-color: var(--green);
+      color: var(--green);
+      font-weight: 700;
+    }
+    .export.ready { background: #173c2a; }
+    .notice {
+      position: fixed;
+      right: 18px;
+      bottom: 78px;
+      max-width: 420px;
+      padding: 10px 14px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #1c2731;
+      color: var(--text);
+      box-shadow: 0 8px 28px #0008;
+    }
+    .notice.error { border-color: var(--red); }
+    .notice.warn { border-color: var(--amber); }
+    #calibrateButton { display: none !important; }
+    /* === patch-detail-iou === */
+    #refResize { display: none !important; }
+    .detail-iou-container {
+      position: sticky;
+      top: 0;
+      z-index: 6;
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      border-bottom: 1px solid var(--line);
+      background: #141c24;
+    }
+    /* display:flex 会盖掉 UA 的 [hidden]{display:none}，显式补回，避免该隐藏时仍占位 */
+    .detail-iou-container[hidden] { display: none; }
+    /* 问题图片未选三状态：容器描一圈黄色薄边；选定原因后移除 */
+    .detail-iou-container.abnormal-pending {
+      box-shadow: inset 0 0 0 1px #f2bf67;
+    }
+    .detail-iou-badge {
+      min-height: 24px;
+      height: 24px;
+      line-height: 24px;
+      padding: 0 2px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+      text-align: center;
+    }
+    .detail-iou-badge.hit { color: var(--green); font-weight: 700; }
+    .detail-iou-badge.miss { color: var(--red); font-weight: 700; }
+    
+    .detail-iou-btn {
+      margin: 0;
+      padding: 0;
+      min-height: 24px;
+      height: 24px;
+      line-height: 24px;
+      font-size: 11px;
+      text-align: center;
+      background: #1f2a35;
+      border: none;
+      border-top: 1px solid var(--line);
+      color: var(--blue);
+      cursor: pointer;
+    }
+    .detail-iou-btn:hover { background: #2a3846; }
+    
+    .detail-iou-warn {
+      min-height: 24px;
+      height: 24px;
+      line-height: 24px;
+      font-size: 11px;
+      font-weight: 700;
+      text-align: center;
+      color: #ff5c5c;
+      background: #2c1515;
+    }
+    .abnormal-group {
+      display: flex;
+      /* 四个原因按钮排两行两列：右栏偏窄时也不会被挤成「偏…模…」 */
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 4px 6px;
+      min-height: 30px;
+      box-sizing: border-box;
+      border-top: 1px solid var(--line);
+      align-items: center;
+      justify-content: center;
+    }
+    .abnormal-btn {
+      flex: 0 0 calc(50% - 2px);
+      min-width: 0;
+      padding: 0;
+      height: 22px;
+      line-height: 20px;
+      font-size: 11px;
+      color: #fff;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .abnormal-btn.active {
+      border-color: #f2bf67;
+      background: #2a2e35;
+    }
+    /* === /patch-detail-iou === */
+    .ref-panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      min-width: 200px;
+      overflow: hidden;
+    }
+    .ref-resize {
+      position: absolute;
+      left: -3px;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      z-index: 5;
+    }
+    .ref-resize:hover { background: var(--blue); opacity: 0.35; }
+    .calibration-header {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 2px !important;
+      width: 100% !important;
+    }
+    .calibration-header button {
+      flex: 1 1 0 !important;
+      padding: 0 2px !important;
+      font-size: 10px !important;
+      min-height: 20px !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+    }
+    .calibration-actions { display: flex; gap: 6px; margin: 8px 0 6px; }
+    .calibration-actions button { flex: 1; }
+    .infer-row { display: flex; margin: 6px 0 8px; }
+    .infer-row button { flex: 1; }
+    .box-overlay {
+      position: absolute;
+      border: 2px solid #f7d774;
+      background: rgba(247, 215, 116, 0.08);
+      pointer-events: none;
+      z-index: 3;
+    }
+    .box-preview {
+      position: absolute;
+      border: 2px dashed #57d38c;
+      background: rgba(87, 211, 140, 0.1);
+      pointer-events: none;
+      z-index: 4;
+      display: none;
+    }
+    .point-overlay {
+      position: absolute;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 3px;
+      border-radius: 9px;
+      background: #7dd3fc;
+      color: #fff;
+      font-size: 10px;
+      line-height: 18px;
+      text-align: center;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 4;
+    }
+    .calibration-point-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+    }
+    .calibration-point-item input {
+      width: 44px;
+      height: 20px;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 3px;
+    }
+    .calibration-box-list {
+      display: grid;
+      gap: 3px;
+      max-height: 80px;
+      overflow-y: auto;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+    .ref-panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      min-width: 100px;
+      overflow: hidden;
+    }
+    .ref-resize {
+      position: absolute;
+      left: -3px;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      z-index: 5;
+    }
+    .ref-resize:hover { background: var(--blue); opacity: 0.35; }
+    .infer-row { display: flex; margin: 6px 0 8px; }
+    .infer-row button { flex: 1; }
+    .box-overlay {
+      position: absolute;
+      border: 2px solid #f7d774;
+      background: rgba(247, 215, 116, 0.08);
+      pointer-events: none;
+      z-index: 3;
+    }
+    .box-preview {
+      position: absolute;
+      border: 2px dashed #57d38c;
+      background: rgba(87, 211, 140, 0.1);
+      pointer-events: none;
+      z-index: 4;
+      display: none;
+    }
+    .point-overlay {
+      position: absolute;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 3px;
+      border-radius: 9px;
+      background: #7dd3fc;
+      color: #fff;
+      font-size: 10px;
+      line-height: 18px;
+      text-align: center;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 4;
+    }
+    .calibration-point-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+    }
+    .calibration-point-item input {
+      width: 44px;
+      height: 20px;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 3px;
+    }
+    .calibration-box-list {
+      display: grid;
+      gap: 3px;
+      max-height: 80px;
+      overflow-y: auto;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+    .calibration-header {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 2px !important;
+      width: 100% !important;
+    }
+    .calibration-header button {
+      flex: 1 1 0 !important;
+      padding: 0 2px !important;
+      font-size: 10px !important;
+      min-height: 20px !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+    }
+    .ref-panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      min-width: 100px;
+      overflow: hidden;
+    }
+    .ref-resize {
+      position: absolute;
+      left: -3px;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      z-index: 5;
+    }
+    .ref-resize:hover { background: var(--blue); opacity: 0.35; }
+    .infer-row { display: flex; margin: 6px 0 8px; }
+    .infer-row button { flex: 1; }
+    .box-overlay {
+      position: absolute;
+      border: 2px solid #f7d774;
+      background: rgba(247, 215, 116, 0.08);
+      pointer-events: none;
+      z-index: 3;
+    }
+    .box-preview {
+      position: absolute;
+      border: 2px dashed #57d38c;
+      background: rgba(87, 211, 140, 0.1);
+      pointer-events: none;
+      z-index: 4;
+      display: none;
+    }
+    .point-overlay {
+      position: absolute;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #7dd3fc;
+      border: 1px solid rgba(255,255,255,0.8);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 4;
+      box-shadow: 0 0 2px rgba(0,0,0,0.5);
+    }
+    .calibration-point-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #2b3a4a;
+      padding: 2px 4px;
+      border-radius: 2px;
+    }
+    .calibration-point-item input {
+      width: 44px;
+      height: 20px;
+      font-size: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+      color: var(--text);
+      padding: 0 3px;
+    }
+    .calibration-box-list {
+      display: grid;
+      gap: 3px;
+      max-height: 80px;
+      overflow-y: auto;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+    .calibration-header {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 2px !important;
+      width: 100% !important;
+    }
+    .calibration-header button {
+      flex: 1 1 0 !important;
+      padding: 0 2px !important;
+      font-size: 10px !important;
+      min-height: 20px !important;
+      white-space: nowrap !important;
+      overflow: visible !important;
+    }
+    @media (max-width: 1100px) {
+      body { min-width: 0; }
+      .app { padding: 6px; gap: 6px; }
+      .workspace { grid-template-columns: minmax(160px, 22%) minmax(0, 78%); }
+      .category-select { min-width: 210px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">巡视点位确认</div>
+      <div id="topStats" class="top-stats"></div>
+      <div id="statusSummary" class="status-summary"></div>
+    </header>
+    <section class="workspace">
+      <aside class="info-panel">
+        <div class="metadata-editor">
+          <input id="projectSNInput" class="metadata-input" type="text" placeholder="projectSN" title="projectSN" data-field="projectSN" autocomplete="off">
+          <input id="stationSNInput" class="metadata-input" type="text" placeholder="stationSN" title="stationSN" data-field="stationSN" autocomplete="off">
+          <input id="stationNameInput" class="metadata-input" type="text" placeholder="stationName" title="stationName" data-field="stationName" autocomplete="off">
+        </div>
+        <div id="deviceConfigRow" class="device-config-row" hidden>
+          <button id="deviceConfigButton" class="label small-btn" type="button" title="导入「电力设备配置*.xlsx」：按设备点位ID显示设备点位名称">设备配置清单</button>
+          <span id="deviceConfigState" class="device-config-state">未导入</span>
+          <input id="deviceConfigInput" type="file" accept=".xlsx,.xlsm" hidden>
+        </div>
+        <div id="recognitionEditor" class="recognition-editor">
+            <input id="editRecognitionInput" class="metadata-input" type="text" placeholder="修改识别结果" autocomplete="off">
+            <button id="editRecognitionButton" type="button">确定</button>
+          </div>
+        <div class="search-row">
+          <input id="pointSearchInput" type="search" placeholder="搜索点位名称，回车跳转" autocomplete="off">
+          <button id="pointSearchButton" type="button">搜索</button>
+        </div>
+        <div id="labels" class="labels"></div>
+        <div id="autoClickControls" class="auto-click-row">
+          <div class="auto-click-primary">
+            <button id="autoClickToggle" class="label auto-click-toggle" type="button">按时点击</button>
+            <select id="autoClickSelect" class="auto-click-select" aria-label="按时点击时间"></select>
+          </div>
+          <div class="auto-click-status">
+            <select id="autoClickStatusSelect" class="auto-click-select" aria-label="按时点击结果">
+              <option value="1">对</option>
+              <option value="2">错</option>
+              <option value="3">问题图片</option>
+            </select>
+          </div>
+        </div>
+        <div class="calibration-actions">
+          <button id="calibrateButton" class="label small-btn" type="button">标定</button>
+        </div>
+        <div class="infer-row">
+          <button id="inferButton" class="label small-btn" type="button">模型推理</button>
+        </div>
+        <div id="calibrationPanel" class="calibration-panel">
+          <div class="calibration-header">
+            <button id="startPointCalibrate" class="label small-btn" type="button" style="flex:1;">点标定</button>
+            <button id="boxCalibrateToggle" class="label small-btn" type="button" style="flex:1;">框标定</button>
+            <button id="clearCalibrate" class="label small-btn" type="button" style="flex:1;">清空</button>
+          </div>
+          <div id="calibrationPointList" class="calibration-point-list"></div>
+          <div id="calibrationBoxList" class="calibration-box-list"></div>
+          <div style="font-size:11px; color:var(--muted); margin-top:4px;">算法结果</div>
+          <div id="algoResultText" class="algo-result-text">等待推理...</div>
+        </div>
+        <div class="status-actions">
+          <button id="markAllCorrectButton" class="status-1" type="button" hidden>一键为对</button>
+          <button data-status="1" class="status-1">对</button>
+          <button data-status="2" class="status-2">错</button>
+          <button data-status="3" class="status-3">问题图片</button>
+        </div>
+        <div class="save-row">
+          <button id="saveButton">保存当前</button>
+          <span id="saveState" class="save-state"></span>
+        </div>
+      </aside>
+      <section class="image-panel">
+        <div class="image-toolbar">
+          <span id="imageCounter">-</span>
+          <div id="recognition" class="recognition image-recognition">
+            <span id="pointName" class="toolbar-point-name">-</span>
+            <span id="recognitionText" class="image-recognition-text">-</span>
+          </div>
+          <div class="tools">
+            <button id="replaceImageButton" title="替换当前点位图片">替换图片</button>
+            <input id="replaceImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
+            <button id="zoomOut" title="缩小">−</button>
+            <button id="zoomReset" title="重置缩放">100%</button>
+            <button id="zoomIn" title="放大">+</button>
+          </div>
+        </div>
+        <div id="imageViewport" class="image-viewport">
+          <img id="mainImage" alt="点位图片">
+          <div id="emptyImage" class="empty" hidden>图片不存在</div>
+        </div>
+      </section>
+      <aside class="ref-panel" id="refPanel">
+        <div class="ref-resize" id="refResize" title="拖拽调整宽度"></div>
+        <div id="detailIouContainer" class="detail-iou-container" hidden>
+            <div id="detailIouBadge" class="detail-iou-badge">—</div>
+            <button id="toggleCalibButton" class="detail-iou-btn" hidden>绘制标定框</button>
+            <div id="abnormalGroup" class="abnormal-group" hidden>
+                <button class="abnormal-btn" data-type="偏移">偏移</button>
+                <button class="abnormal-btn" data-type="模糊">模糊</button>
+                <button class="abnormal-btn" data-type="遮掩">遮掩</button>
+                <button class="abnormal-btn" data-type="失误">失误</button>
+            </div>
+            <div id="detailIouWarn" class="detail-iou-warn" hidden></div>
+        </div>
+      </aside>
+    </section>
+    <footer class="bottombar">
+      <select id="categorySelect" class="category-select" aria-label="类别"></select>
+      <span id="categoryCounter" class="counter">类别点位 -</span>
+      <span id="remainingCounter" class="counter">剩余 -</span>
+      <button id="firstUnmarkedButton" title="跳到当前类别最左侧未标注图片" hidden>跳到未标注</button>
+      <button id="wrongMarkedButton" title="跳到当前类别已标注为错的图片" hidden>跳到标注为错:0/0</button>
+      <button id="problemMarkedButton" title="跳到当前类别已标注为问题图片的点位" hidden>跳到问题图片:0/0</button>
+      <button id="sameRecognitionUnmarkedButton" title="跳到当前识别结果类别最左侧图片" hidden>分析类别跳转</button>
+      <button id="abnormalJumpButton" title="跳到「问题图片」且未选原因的点位" hidden>异常点位跳转</button>
+      <button id="sameRecognitionMarkButton" title="批量标注当前识别结果类别中未确认的点位" hidden>批量标注</button>
+      <select id="sameRecognitionMarkSelect" aria-label="批量标注结果" hidden>
+        <option value="1">对</option>
+        <option value="2">错</option>
+        <option value="3">问题图片</option>
+      </select>
+      <div class="nav-actions">
+        <button id="previousButton" title="上一张">上一张</button>
+        <button id="nextButton" title="下一张">下一张</button>
+        <button id="exportButton" class="export" hidden>导出压缩</button>
+      </div>
+    </footer>
+  </main>
+  <div id="notice" class="notice" hidden></div>
+  <script>
+    const app = {
+      categories: [],
+      categoryIndex: 0,
+      imageIndex: 0,
+      draftStatus: 0,
+      savedStatus: 0,
+      zoom: 1,
+      defaultZoom: 1,
+      viewStates: {},
+      recognitionRedKeywords: [],
+      pointNameRedKeywords: [],
+      pointNameEndOpen: false,
+      pointNameEndCharacters: 0,
+      pointNameEndCharacterColor: "",
+      exitAfterExport: false,
+      exportConfirmAbnormal: true,
+      defaultWrongKeywords: [],
+      defaultProblemKeywords: [],
+      autoClickTimes: [],
+      showAutoClick: false,
+      showMarkAllCorrect: false,
+      showMarkSameRecognition: false,
+      webHotkeys: {},
+      autoClickEnabled: false,
+      autoClickDelay: 0,
+      autoClickStatus: 1,
+      autoClickTimer: null,
+      saving: false,
+      noticeTimer: null,
+      noticeTick: null,
+      calibrateMode: false,
+      boxCalibrateMode: false,
+      calibrationPoints: [],
+      calibrationBoxes: [],
+      calibrations: {},
+      currentCalibKey: "",
+      boxDrag: null,
+      drawCalibByDefault: false,
+      // === patch-annotation-overlay ===
+      overlayEnabled: false,
+      overlayReady: true,
+      // patch-overlay-image-mode: 主图模式 default/overlay/plain（初值来自 state）
+      imageMode: "overlay",
+      // patch-overlay-mode-persist: 用户点过切换后，本次任务内保持选择
+      imageModeUserSet: false,
+      // patch-overlay-image-mode-coord: 显示像素 / 标定坐标像素（default 模式可能 >1）
+      imageCoordScale: 1,
+      overlayDone: 0,
+      overlayTotal: 0,
+      overlayPolling: null,
+      // === /patch-annotation-overlay ===
+      // === device-point-name-xlsx ===
+      // 仅含 detail_*.zip 的包才启用“点位编码/图片名”回退显示。
+      detailPointNameFallback: false,
+      deviceConfig: null,
+      // === /device-point-name-xlsx ===
+      abnormalHotkey: ".",
+      abnormalHotkeys: {offset: "z", blur: "x", occlusion: "c", mistake: "v", clear: " "}
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    // === patch-annotation-overlay ===
+    // 含 detail_*.zip 的包：识别框未渲染完时用全屏遮罩挡住所有标注操作。
+    function ensureOverlayMask() {
+      let mask = $("overlayMask");
+      if (mask) return mask;
+      mask = document.createElement("div");
+      mask.id = "overlayMask";
+      mask.style.cssText = [
+        "position:fixed", "inset:0", "z-index:9999", "display:none",
+        "flex-direction:column", "align-items:center", "justify-content:center",
+        "gap:14px", "background:rgba(0,0,0,.62)", "color:#fff", "font-size:15px"
+      ].join(";");
+      mask.innerHTML = [
+        '<div style="width:34px;height:34px;border:3px solid rgba(255,255,255,.28);',
+        'border-top-color:#ffd60a;border-radius:50%;animation:overlaySpin 1s linear infinite"></div>',
+        '<div id="overlayMaskText">正在渲染识别框...</div>',
+        '<style>@keyframes overlaySpin{to{transform:rotate(360deg)}}</style>'
+      ].join("");
+      document.body.appendChild(mask);
+      return mask;
+    }
+
+    function syncOverlayMask() {
+      const mask = ensureOverlayMask();
+      const waiting = app.overlayEnabled === true && app.overlayReady !== true;
+      mask.style.display = waiting ? "flex" : "none";
+      if (!waiting) return;
+      const text = $("overlayMaskText");
+      if (text) {
+        text.textContent = app.overlayTotal > 0
+          ? `正在渲染识别框 ${app.overlayDone}/${app.overlayTotal}...`
+          : "正在渲染识别框...";
+      }
+      if (!app.overlayPolling) {
+        app.overlayPolling = setInterval(async () => {
+          try {
+            const response = await fetch("/api/state");
+            const state = await response.json();
+            app.overlayReady = state.overlayReady === true;
+            app.overlayDone = Number(state.overlayDone || 0);
+            app.overlayTotal = Number(state.overlayTotal || 0);
+          } catch (error) {
+            return;
+          }
+          syncOverlayMask();
+          if (app.overlayReady) {
+            clearInterval(app.overlayPolling);
+            app.overlayPolling = null;
+            if (currentCategory()) render();
+          }
+        }, 800);
+      }
+    }
+    // === /patch-annotation-overlay ===
+    const currentCategory = () => app.categories[app.categoryIndex];
+    const currentItem = () => currentCategory()?.images[app.imageIndex];
+    const hotkeyMatches = (event, action) => app.webHotkeys[action] && event.key === app.webHotkeys[action];
+
+    // === patch-abnormal-type-hotkeys ===
+    // 偏移/模糊/遮掩/失误：authority.yaml 可配（默认 z/x/c/v）；空格清空当前点位状态
+    const ABNORMAL_TYPE_BY_KEY = {offset: "偏移", blur: "模糊", occlusion: "遮掩", mistake: "失误"};
+    function normalizeHotkeyKey(value) {
+      const text = String(value ?? "");
+      if (text === "Spacebar") return " ";
+      if (text.length === 1) return text.toLowerCase();
+      return text;
+    }
+    function abnormalTypeByHotkey(key) {
+      const pressed = normalizeHotkeyKey(key);
+      if (!pressed) return "";
+      for (const name of Object.keys(ABNORMAL_TYPE_BY_KEY)) {
+        const configured = normalizeHotkeyKey(app.abnormalHotkeys?.[name] || "");
+        if (configured && configured === pressed) return ABNORMAL_TYPE_BY_KEY[name];
+      }
+      return "";
+    }
+    function hotkeyHintForType(type) {
+      const name = Object.keys(ABNORMAL_TYPE_BY_KEY).find(key => ABNORMAL_TYPE_BY_KEY[key] === type);
+      if (!name) return "";
+      const value = String(app.abnormalHotkeys?.[name] || "");
+      if (!value) return "";
+      return value === " " ? "空格" : value.toUpperCase();
+    }
+    function abnormalHotkeyAllowed(event) {
+      return !event.ctrlKey && !event.altKey && !event.metaKey;
+    }
+    // === /patch-abnormal-type-hotkeys ===
+    const statusText = (value) => ({0: "未标注", 1: "对", 2: "错", 3: "问题图片"}[value] || "未标注");
+    const suggestedStatus = (item) => {
+      if (!item || item.auditStatus !== 0) return item ? item.auditStatus : 0;
+      const recognition = String(item.recognition || "");
+      if (app.defaultProblemKeywords.some(keyword => keyword && recognition.includes(keyword))) return 3;
+      return app.defaultWrongKeywords.some(keyword => keyword && recognition.includes(keyword)) ? 2 : 0;
+    };
+
+    function clearAutoClickTimer() {
+      if (app.autoClickTimer) {
+        clearTimeout(app.autoClickTimer);
+        app.autoClickTimer = null;
+      }
+    }
+
+    function scheduleAutoClickTimer() {
+      clearAutoClickTimer();
+      const item = currentItem();
+      if (!app.autoClickEnabled || app.autoClickDelay <= 0 || app.saving || !item || item.auditStatus !== 0 || allDone()) return;
+      app.autoClickTimer = setTimeout(() => {
+        app.autoClickTimer = null;
+        const activeItem = currentItem();
+        if (!app.autoClickEnabled || app.saving || !activeItem || activeItem.auditStatus !== 0 || allDone()) return;
+        saveCurrent(true, app.autoClickStatus).catch(error => showNotice(error.message, true));
+      }, app.autoClickDelay);
+    }
+
+    function refreshAutoClickUI() {
+      $("autoClickControls").hidden = !app.showAutoClick;
+      if (!app.showAutoClick) {
+        app.autoClickEnabled = false;
+        clearAutoClickTimer();
+      }
+      $("autoClickToggle").classList.toggle("active", app.autoClickEnabled);
+      $("autoClickToggle").setAttribute("aria-pressed", String(app.autoClickEnabled));
+      $("autoClickSelect").disabled = !app.autoClickTimes.length;
+      $("autoClickSelect").value = String(app.autoClickDelay || (app.autoClickTimes[0] ?? 0));
+      $("autoClickStatusSelect").disabled = !app.showAutoClick;
+      $("autoClickStatusSelect").value = String(app.autoClickStatus);
+    }
+
+    function toggleAutoClick() {
+      if (!app.showAutoClick) return;
+      app.autoClickEnabled = !app.autoClickEnabled;
+      refreshAutoClickUI();
+      if (app.autoClickEnabled) {
+        scheduleAutoClickTimer();
+      } else {
+        clearAutoClickTimer();
+      }
+    }
+
+    function loadItemState() {
+      const item = currentItem();
+      app.draftStatus = item ? suggestedStatus(item) : 0;
+      app.savedStatus = item ? item.auditStatus : 0;
+    }
+
+    function showNotice(message, error = false, options = null) {
+      const node = $("notice");
+      const opts = options || {};
+      const tone = opts.tone || (error ? "error" : "");
+      node.className = tone ? `notice ${tone}` : "notice";
+      node.hidden = false;
+      clearTimeout(app.noticeTimer);
+      clearInterval(app.noticeTick);
+      app.noticeTick = null;
+      const seconds = Number(opts.seconds) || 0;
+      if (seconds <= 0) {
+        node.textContent = message;
+        app.noticeTimer = setTimeout(() => node.hidden = true, 2600);
+        return;
+      }
+      // 倒计时：文案末尾追加剩余秒数（3.0 → 0.0，不显示单位），归零后自动隐藏
+      const deadline = Date.now() + seconds * 1000;
+      const tick = () => {
+        const left = Math.max(0, (deadline - Date.now()) / 1000);
+        node.textContent = `${message} ${left.toFixed(1)}`;
+        if (left <= 0) {
+          clearInterval(app.noticeTick);
+          app.noticeTick = null;
+          app.noticeTimer = setTimeout(() => node.hidden = true, 300);
+        }
+      };
+      tick();
+      app.noticeTick = setInterval(tick, 100);
+    }
+
+    function statusValue(value) {
+      const number = Number(value);
+      return [0, 1, 2, 3].includes(number) ? number : 0;
+    }
+
+    function categoryDone(category) {
+      return category.images.every(item => item.auditStatus !== 0);
+    }
+
+    function allDone() {
+      return app.categories.length > 0 && app.categories.every(categoryDone);
+    }
+
+    function categoryHasUnprocessedAbnormal(category) {
+      if (!category) return false;
+      // === patch-abnormal-scope-only-problem ===
+      // 三状态只属于「问题图片」(3)；「错」(2) 默认不带原因，不再算未处理异常
+      return category.images.some(it => it.auditStatus === 3 && !it.abnormal_type);
+      // === /patch-abnormal-scope-only-problem ===
+    }
+
+    function firstUnmarkedIndex(category) {
+      return category ? category.images.findIndex(item => item.auditStatus === 0) : -1;
+    }
+
+    function wrongMarkedIndices(category) {
+      if (!category) return [];
+      return category.images
+        .map((item, index) => (statusValue(item.auditStatus) === 2 ? index : -1))
+        .filter(index => index >= 0);
+    }
+
+    function wrongMarkedState(category, imageIndex) {
+      const indices = wrongMarkedIndices(category);
+      const total = indices.length;
+      if (!total) {
+        return { total: 0, display: 0, targetIndex: -1 };
+      }
+      const currentPosition = indices.indexOf(imageIndex);
+      if (currentPosition >= 0) {
+        return {
+          total,
+          display: currentPosition + 1,
+          targetIndex: indices[(currentPosition + 1) % total],
+        };
+      }
+      const nextPosition = indices.findIndex(index => index > imageIndex);
+      const targetPosition = nextPosition >= 0 ? nextPosition : 0;
+      return {
+        total,
+        display: targetPosition + 1,
+        targetIndex: indices[targetPosition],
+      };
+    }
+
+    function problemMarkedIndices(category) {
+      if (!category) return [];
+      return category.images
+        .map((item, index) => (statusValue(item.auditStatus) === 3 ? index : -1))
+        .filter(index => index >= 0);
+    }
+    function problemMarkedState(category, imageIndex) {
+      const indices = problemMarkedIndices(category);
+      const total = indices.length;
+      if (!total) return { total: 0, display: 0, targetIndex: -1 };
+      const currentPosition = indices.indexOf(imageIndex);
+      if (currentPosition >= 0) {
+        return {
+          total,
+          display: currentPosition + 1,
+          targetIndex: indices[(currentPosition + 1) % total],
+        };
+      }
+      const nextPosition = indices.findIndex(index => index > imageIndex);
+      const targetPosition = nextPosition >= 0 ? nextPosition : 0;
+      return { total, display: targetPosition + 1, targetIndex: indices[targetPosition] };
+    }
+    function firstSameRecognitionIndex(category, item) {
+      if (!category || !item) return -1;
+      const recognition = String(item.recognition || "");
+      return category.images.findIndex(candidate => String(candidate.recognition || "") === recognition);
+    }
+
+    function firstSameRecognitionUnmarkedIndex(category, item) {
+      if (!category || !item) return -1;
+      const recognition = String(item.recognition || "");
+      return category.images.findIndex(candidate =>
+        candidate.auditStatus === 0 && String(candidate.recognition || "") === recognition
+      );
+    }
+
+    function applyMetadataInputs(metadata) {
+      const fields = ['projectSN', 'stationSN', 'stationName'];
+      fields.forEach(field => {
+        const input = document.getElementById(field + 'Input');
+        if (!input) return;
+        const lastSynced = input.dataset.lastSynced;
+        if (lastSynced !== undefined && input.value !== lastSynced) return;
+        const newValue = String(metadata?.[field] ?? '');
+        input.value = newValue;
+        input.dataset.lastSynced = newValue;
+      });
+    }
+    async function saveMetadataField(field) {
+      const input = document.getElementById(field + 'Input');
+      if (!input) return;
+      const value = input.value.trim();
+      const lastSynced = input.dataset.lastSynced || '';
+      if (!value) {
+        input.value = lastSynced;
+        showNotice(field + ' 不能为空', true);
+        return;
+      }
+      if (value === lastSynced) return;
+      try {
+        const response = await fetch('/api/update-metadata', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({field, value})
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          input.value = lastSynced;
+          throw new Error(result.error || '保存失败');
+        }
+        input.dataset.lastSynced = value;
+        input.value = value;
+        showNotice(field + ' 已保存');
+      } catch (error) {
+        input.value = lastSynced;
+        showNotice(error.message, true);
+      }
+    }
+    function applyState(state) {
+      app.calibrations = app.calibrations || {};
+      app.categories = state.categories || [];
+      applyMetadataInputs(state.metadata);
+      app.defaultZoom = Number(state.defaultZoom || 1);
+      app.recognitionRedKeywords = Array.isArray(state.recognitionRedKeywords) ? state.recognitionRedKeywords : [];
+      app.recognitionEditShowChars = Number(state.recognitionEditShowChars || 5);
+      app.pointNameRedKeywords = Array.isArray(state.pointNameRedKeywords) ? state.pointNameRedKeywords : [];
+      app.pointNameEndOpen = state.pointNameEndOpen === true;
+      app.pointNameEndCharacters = Number(state.pointNameEndCharacters || 0);
+      app.pointNameEndCharacterColor = String(state.pointNameEndCharacterColor || "");
+      app.exitAfterExport = state.exitAfterExport === true;
+      app.exportConfirmAbnormal = state.exportConfirmAbnormal !== false;
+      const refPanelWidth = Number(state.refPanelWidth || 120);
+      if (refPanelWidth >= 80) {
+        document.documentElement.style.setProperty("--ref-width", refPanelWidth + "px");
+      }
+      app.drawCalibByDefault = state.drawCalibByDefault === true;
+      app.detailPointNameFallback = state.detailPointNameFallback === true;
+      app.pointNameReport = state.pointNameReport && typeof state.pointNameReport === "object"
+        ? state.pointNameReport : null;
+      // 无 detail_*.zip（不含 orig_images）的包：右侧不显示 map@50 与标定入口
+      app.detailAvailable = state.detailAvailable === true;
+      app.detailRawAvailable = state.detailRawAvailable === true;
+      // === patch-annotation-overlay ===
+      app.overlayEnabled = state.overlayEnabled === true;
+      app.overlayReady = state.overlayReady !== false;
+      app.overlayDone = Number(state.overlayDone || 0);
+      app.overlayTotal = Number(state.overlayTotal || 0);
+      // patch-overlay-image-mode: 主图模式由 config 的 Annotation_Image_Mode 决定
+      // patch-overlay-mode-persist: 用户点过切换后，本次任务内保持选择，
+      // 不被每次 state 刷新（判定/跳点位）打回 config 默认值。
+      if (!app.imageModeUserSet) {
+        app.imageMode = String(state.imageMode || "overlay");
+      }
+      app.imageZoom = Number(state.imageZoom || 1);
+      syncOverlayMask();
+      // === /patch-annotation-overlay ===
+      app.deviceConfig = state.deviceConfig && typeof state.deviceConfig === "object" ? state.deviceConfig : null;
+      refreshDeviceConfigRow();
+      app.abnormalHotkey = String(state.abnormalHotkey || ".");
+      const abnormalHotkeys = state.abnormalHotkeys && typeof state.abnormalHotkeys === "object" ? state.abnormalHotkeys : {};
+      app.abnormalHotkeys = {
+        offset: String(abnormalHotkeys.offset ?? "z"),
+        blur: String(abnormalHotkeys.blur ?? "x"),
+        occlusion: String(abnormalHotkeys.occlusion ?? "c"),
+        mistake: String(abnormalHotkeys.mistake ?? "v"),
+        clear: abnormalHotkeys.clear === undefined ? " " : String(abnormalHotkeys.clear),
+      };
+      app.defaultWrongKeywords = Array.isArray(state.defaultWrongKeywords) ? state.defaultWrongKeywords : [];
+      app.defaultProblemKeywords = Array.isArray(state.defaultProblemKeywords) ? state.defaultProblemKeywords : [];
+      app.showAutoClick = state.showAutoClick === true;
+      app.showMarkAllCorrect = state.showMarkAllCorrect === true;
+      app.showMarkSameRecognition = state.showMarkSameRecognition === true;
+      app.webHotkeys = state.webHotkeys && typeof state.webHotkeys === "object" ? state.webHotkeys : {};
+      app.autoClickTimes = Array.isArray(state.autoClickTimesMs)
+        ? state.autoClickTimesMs.map(value => Number(value)).filter(value => Number.isFinite(value) && value > 0)
+        : [];
+      if (!app.autoClickTimes.length) app.autoClickTimes = [1000, 2000, 3000];
+      if (!app.autoClickDelay || !app.autoClickTimes.includes(app.autoClickDelay)) {
+        app.autoClickDelay = app.autoClickTimes[0];
+      }
+      app.categoryIndex = Math.max(0, Math.min(
+        Number(state.currentCategoryIndex ?? app.categoryIndex),
+        Math.max(app.categories.length - 1, 0)
+      ));
+      const category = currentCategory();
+      app.imageIndex = category ? Math.max(0, Math.min(
+        Number(state.currentImageIndex ?? app.imageIndex),
+        Math.max(category.images.length - 1, 0)
+      )) : 0;
+      loadItemState();
+      renderAutoClickOptions();
+      refreshAutoClickUI();
+      scheduleAutoClickTimer();
+      render();
+    }
+
+    function renderAutoClickOptions() {
+      const select = $("autoClickSelect");
+      if (!select) return;
+      select.innerHTML = "";
+      app.autoClickTimes.forEach(value => {
+        const option = document.createElement("option");
+        option.value = String(value);
+        option.textContent = `${value} ms`;
+        select.appendChild(option);
+      });
+      select.value = String(app.autoClickDelay);
+    }
+
+    let _lastScrolledCategoryIndex = -1;
+    function renderTopStats() {
+      $("topStats").innerHTML = app.categories.map((category, index) => {
+        const done = category.images.filter(item => item.auditStatus !== 0).length;
+        const hasAbn = categoryHasUnprocessedAbnormal(category);
+        const star = hasAbn ? `<span style="color:#f2bf67; font-weight:bold; margin-left:2px;">*</span>` : "";
+        return `<button type="button" data-category-index="${index}" class="stat-chip ${categoryDone(category) ? "done" : ""} ${index === app.categoryIndex ? "active" : ""}">
+          <strong>${escapeHtml(category.algoType)}${star}</strong><span>${done}/${category.images.length}</span>
+        </button>`;
+      }).join("");
+      // === patch: scroll-current-into-center ===
+      if (_lastScrolledCategoryIndex === app.categoryIndex) return;
+      _lastScrolledCategoryIndex = app.categoryIndex;
+      requestAnimationFrame(() => {
+        const container = $("topStats");
+        const active = container.querySelector(".stat-chip.active");
+        if (!active) return;
+        const containerRect = container.getBoundingClientRect();
+        const activeRect = active.getBoundingClientRect();
+        const delta = (activeRect.left + activeRect.width / 2)
+          - (containerRect.left + containerRect.width / 2);
+        container.scrollTo({ left: container.scrollLeft + delta, behavior: "smooth" });
+      });
+    }
+
+    function renderStatusSummary() {
+      const category = currentCategory();
+      if (!category) {
+        $("statusSummary").innerHTML = "";
+        return;
+      }
+      const counts = {
+        1: category.correct ?? category.images.filter(item => item.auditStatus === 1).length,
+        2: category.inaccuracy ?? category.images.filter(item => item.auditStatus === 2).length,
+        3: category.blur ?? category.images.filter(item => item.auditStatus === 3).length
+      };
+      const totalMarked = counts[1] + counts[2] + counts[3];
+      const accuracy = totalMarked > 0 ? ((counts[1] / totalMarked) * 100).toFixed(1) : "0.0";
+      
+      $("statusSummary").innerHTML = `
+        <div class="summary-chip status-1" title="已确认: ${counts[1]}"><strong>整体准确率</strong><span>${accuracy}%</span></div>
+        <div class="summary-chip status-2"><strong>错误数量</strong><span>${counts[2]}</span></div>
+        <div class="summary-chip status-3"><strong>问题图片</strong><span>${counts[3]}</span></div>
+      `;
+    }
+
+    function renderCategoryOptions() {
+      const select = $("categorySelect");
+      select.innerHTML = "";
+      app.categories.forEach((category, index) => {
+        const option = document.createElement("option");
+        option.value = index;
+        const hasAbn = categoryHasUnprocessedAbnormal(category);
+        const star = hasAbn ? " *" : "";
+        option.textContent = `${category.algoType}${star} (${category.images.filter(item => item.auditStatus !== 0).length}/${category.images.length})`;
+        option.style.color = categoryDone(category) ? "#57d38c" : "#eef3f8";
+        select.appendChild(option);
+      });
+      select.value = String(app.categoryIndex);
+    }
+
+    // === patch-overlay-image-mode ===
+    // 主图模式轮换：default（平台图+放大+黄框）→ overlay（原图+三层框）→ plain（无框）
+    // === patch-overlay-image-mode-coord ===
+    // 主图可能是放大后的版本（default 模式），标定/推理的坐标空间仍是原图尺寸。
+    // natW/natH 返回坐标空间宽高：显示像素 / imageCoordScale。
+    function natW(image) { return image["naturalWidth"] / (Number(app.imageCoordScale) || 1); }
+    function natH(image) { return image["naturalHeight"] / (Number(app.imageCoordScale) || 1); }
+    // === /patch-overlay-image-mode-coord ===
+    const OVERLAY_MODE_CYCLE = ["default", "overlay", "plain"];
+    const OVERLAY_MODE_TEXT = {
+      default: "主图：平台+黄框",
+      overlay: "主图：原图三框",
+      plain: "主图：平台图",
+    };
+    function overlayModeLabel(mode) {
+      return OVERLAY_MODE_TEXT[mode] || OVERLAY_MODE_TEXT.default;
+    }
+    // === /patch-overlay-image-mode ===
+    function render() {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category) return;
+      if (!item) {
+        $("pointName").innerHTML = "(该类别无点位)";
+        $("pointName").title = "";
+        $("recognitionText").innerHTML = "-";
+        $("imageCounter").textContent = "0 / 0";
+        $("categoryCounter").textContent = "类别点位 0/0";
+        $("remainingCounter").textContent = "剩余 0";
+        $("firstUnmarkedButton").hidden = true;
+        $("wrongMarkedButton").hidden = true;
+        $("problemMarkedButton").hidden = true;
+        $("sameRecognitionUnmarkedButton").hidden = true;
+        $("sameRecognitionMarkButton").hidden = true;
+        $("sameRecognitionMarkSelect").hidden = true;
+        $("previousButton").disabled = app.categoryIndex === 0;
+        $("nextButton").disabled = app.categoryIndex === app.categories.length - 1;
+        $("saveButton").disabled = true;
+        $("markAllCorrectButton").hidden = !app.showMarkAllCorrect;
+        $("markAllCorrectButton").disabled = true;
+        $("saveState").textContent = "无点位";
+        document.querySelectorAll("[data-status]").forEach(button => button.disabled = true);
+        $("labels").innerHTML = `<span class="label current">已完成</span>`;
+        $("mainImage").hidden = true;
+        $("emptyImage").hidden = false;
+        renderTopStats();
+        renderStatusSummary();
+        renderCategoryOptions();
+        $("exportButton").hidden = !allDone();
+        $("exportButton").classList.toggle("ready", allDone());
+        refreshAutoClickUI();
+        renderDetailIou(null);
+        return;
+      }
+      
+      const input = $("editRecognitionInput");
+      if (input) {
+        const fullText = String(item.recognition || "");
+        const chars = app.recognitionEditShowChars || 5;
+        if (fullText.length > chars * 2 + 3) {
+          input.value = fullText.slice(0, chars) + "..." + fullText.slice(-chars);
+        } else {
+          input.value = fullText;
+        }
+        input.dataset.full = fullText;
+      }
+
+      const pointLabel = pointDisplayName(item);
+      $("pointName").innerHTML = renderPointName(pointLabel);
+      $("pointName").title = pointLabel === "(未命名点位)" ? "" : pointLabel;
+      $("recognitionText").innerHTML = renderRecognition(item.recognition_display ?? item.recognition ?? "-");
+      $("imageCounter").textContent = `${app.imageIndex + 1} / ${category.images.length}`;
+      $("categoryCounter").textContent = `类别点位 ${category.completed}/${category.images.length}`;
+      const remaining = category.images.length - category.completed;
+      const wrongMarked = wrongMarkedState(category, app.imageIndex);
+      const sameRecognitionIndex = firstSameRecognitionIndex(category, item);
+      const sameRecognitionUnmarkedIndex = firstSameRecognitionUnmarkedIndex(category, item);
+      $("remainingCounter").textContent = `剩余 ${remaining}`;
+      $("firstUnmarkedButton").hidden = remaining === 0;
+      $("firstUnmarkedButton").disabled = app.saving || remaining === 0;
+      $("wrongMarkedButton").hidden = wrongMarked.total === 0;
+      $("wrongMarkedButton").disabled = app.saving || wrongMarked.total === 0;
+      $("wrongMarkedButton").textContent = `跳到标注为错:${wrongMarked.display}/${wrongMarked.total}`;
+      const problemMarked = problemMarkedState(category, app.imageIndex);
+      $("problemMarkedButton").hidden = problemMarked.total === 0;
+      $("problemMarkedButton").disabled = app.saving || problemMarked.total === 0;
+      $("problemMarkedButton").textContent = `跳到问题图片:${problemMarked.display}/${problemMarked.total}`;
+      $("sameRecognitionUnmarkedButton").hidden = sameRecognitionIndex < 0;
+      const hasUnmarkedAbnormal = findNextAbnormal() !== null;
+      $("abnormalJumpButton").hidden = !categoryHasUnprocessedAbnormal(category);
+      $("sameRecognitionUnmarkedButton").disabled = app.saving || sameRecognitionIndex < 0;
+      $("sameRecognitionMarkButton").hidden = !app.showMarkSameRecognition || remaining === 0;
+      $("sameRecognitionMarkSelect").hidden = !app.showMarkSameRecognition || remaining === 0;
+      $("sameRecognitionMarkButton").disabled = app.saving || sameRecognitionUnmarkedIndex < 0;
+      $("sameRecognitionMarkSelect").disabled = app.saving || sameRecognitionUnmarkedIndex < 0;
+      $("previousButton").disabled = app.categoryIndex === 0 && app.imageIndex === 0;
+      $("nextButton").disabled = app.categoryIndex === app.categories.length - 1 &&
+        app.imageIndex === category.images.length - 1;
+      $("saveButton").disabled = app.saving || app.draftStatus === app.savedStatus;
+      $("markAllCorrectButton").hidden = !app.showMarkAllCorrect;
+      $("markAllCorrectButton").disabled = app.saving || category.images.length === 0;
+      $("saveState").textContent = app.saving ? "保存中" : (app.draftStatus === app.savedStatus ? "已保存" : "待保存");
+      document.querySelectorAll("[data-status]").forEach(button => {
+        const status = Number(button.dataset.status);
+        button.disabled = app.saving;
+        button.classList.toggle("active", status === app.draftStatus);
+      });
+      $("labels").innerHTML = `
+        <span class="label current">${escapeHtml(statusText(app.draftStatus))}</span>
+        <span class="label status-${item.auditStatus}">已确认: ${escapeHtml(statusText(item.auditStatus))}</span>
+        ${item.abnormal_type ? `<span class="label status-3">原因: ${escapeHtml(item.abnormal_type)}</span>` : ""}
+      `;
+      // 先确定标定框开关状态（含 drawCalibByDefault 默认值），再据此决定图片地址，
+      // 否则切换点位时用的是上一张的旧状态，导致默认标定图不生效。
+      renderDetailIou(item);
+      warnUnprocessedAbnormal(item);
+      const image = $("mainImage");
+      const useInfer = item.inferred === true;
+      let baseSrc = useInfer
+        ? `/infer_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`
+        : `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      
+      const btn = $("toggleCalibButton");
+      // === patch-overlay-calib-conflict ===
+      // overlay 包：三框图本身已含蓝虚线标定框，所以「标定模式」也走 overlay，
+      // 否则 config 的 Draw_a_calibration_box_in_OpenCV=true 会让黄框整页消失。
+      const overlayUrl = `/api/overlay_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      const overlayOn = app.overlayEnabled === true && app.overlayReady === true;
+      // patch-overlay-image-mode-coord: default 模式底图被放大，标定坐标按比例换算
+      app.imageCoordScale = app.imageMode === "default"
+        ? Number(item.imageCoordScale || 1) || 1
+        : 1;
+      if (!overlayOn && btn && !btn.hidden && btn.dataset.mode === "calib") {
+         baseSrc = `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      }
+      // === /patch-overlay-calib-conflict ===
+      // === patch-annotation-overlay ===
+      // 含 detail_*.zip 的包：主图恒为服务端预渲染的三框图（小框/大框/标定框）。
+      // patch-overlay-calib-conflict: 标定模式不再抢走主图；overlayPlain 为 true
+      // 时（按钮「隐藏识别框」）取同一底图的无框版本。
+      if (overlayOn) {
+         baseSrc = `${overlayUrl}?mode=${encodeURIComponent(app.imageMode || "default")}`;
+      }
+      // === /patch-annotation-overlay ===
+      // 三框图取图失败（缓存缺图 / 包内无原图）时回退平台渲染图，
+      // 否则标注页会出现一张空白主图，用户无法继续标注。
+      image.onerror = () => {
+        const current = image.dataset.baseSrc || "";
+        if (current.indexOf("/api/overlay_image/") === 0) {
+          const fallback = `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+          image.dataset.baseSrc = fallback;
+          image.src = `${fallback}?t=${Date.now()}`;
+        }
+      };
+      // === /patch-annotation-overlay ===
+      // 同一张图重复 render（标注后刷新状态等）不再重设 src：
+      // 否则浏览器会取消上一个还没下载完的请求，服务端写 socket 时报 WinError 10053。
+      // patch-overlay-calib-conflict: baseSrc 可能带 ?plain=1，时间戳要兼容 query。
+      if (image.dataset.baseSrc !== baseSrc) {
+         image.dataset.baseSrc = baseSrc;
+         image.src = `${baseSrc}${baseSrc.indexOf("?") >= 0 ? "&" : "?"}t=${Date.now()}`;
+      }
+      image.alt = pointDisplayName(item);
+      image.hidden = false;
+      $("emptyImage").hidden = true;
+      const vk = viewKey(category, item);
+      lastAbnormalKeyTime = 0; // 切图时重置连击状态，避免跨图累加
+      abnormalKeySequence = -1;
+      app.calibrations = app.calibrations || {};
+      if (app.currentCalibKey !== vk) {
+          app.currentCalibKey = vk;
+          if (!app.calibrations[vk]) {
+              app.calibrations[vk] = { points: [], boxes: [] };
+          }
+          app.calibrationPoints = app.calibrations[vk].points;
+          app.calibrationBoxes = app.calibrations[vk].boxes;
+          renderCalibrationPoints();
+          renderCalibrationBoxes();
+          renderPointOverlays();
+          renderBoxOverlays();
+      }
+      if (app.currentCalibKey !== vk) {
+          app.currentCalibKey = vk;
+          if (!app.calibrations[vk]) {
+              app.calibrations[vk] = { points: [], boxes: [] };
+          }
+          app.calibrationPoints = app.calibrations[vk].points;
+          app.calibrationBoxes = app.calibrations[vk].boxes;
+          renderCalibrationPoints();
+          renderCalibrationBoxes();
+          renderPointOverlays();
+          renderBoxOverlays();
+      }
+      if (app.viewStates[vk]) {
+        applyViewState(app.viewStates[vk]);
+      } else {
+        image.style.transformOrigin = "0 0";
+        image.style.transform = "translate(0px, 0px) scale(1)";
+      }
+      renderTopStats();
+      renderStatusSummary();
+      renderCategoryOptions();
+      $("exportButton").hidden = !allDone();
+      $("exportButton").classList.toggle("ready", allDone());
+      refreshAutoClickUI();
+    }
+
+    /* === patch-detail-iou === */
+    // 「问题图片」但未选偏移/模糊/遮掩：需要黄边提示 + 一次性 WARN 提示
+    function abnormalPending(item) {
+      return !!item && statusValue(item.auditStatus) === 3 && !item.abnormal_type;
+    }
+
+    function renderDetailIou(item) {
+      const container = $("detailIouContainer");
+      const badge = $("detailIouBadge");
+      const btn = $("toggleCalibButton");
+      const warn = $("detailIouWarn");
+      if (!container) return;
+
+      // 三状态与 detail_iou 无关：只有带 detail 的包才算得出重合度，
+      // 但任何包都要能点击并回显已绑定的原因，否则切图后看不出是否已标注。
+      if (!item) {
+        container.hidden = true;
+        container.classList.remove("abnormal-pending");
+        if (btn) btn.hidden = true;
+        return;
+      }
+      container.hidden = false;
+      container.classList.toggle("abnormal-pending", abnormalPending(item));
+
+      // 没有 detail_*.zip（也就没有 orig_images）的原初压缩包：右上这块区域没有任何信息，
+      // 直接隐藏，不再留一个「—」占位和「恢复原图」按钮。
+      const detailAvailable = app.detailAvailable === true;
+      const rawAvailable = app.detailRawAvailable === true;
+
+      if (badge) {
+        if (!detailAvailable) {
+          badge.hidden = true;
+          badge.textContent = "";
+          badge.classList.remove("hit", "miss");
+        } else {
+          badge.hidden = false;
+          if (typeof item.detail_iou === "number") {
+            const percent = (item.detail_iou * 100).toFixed(1);
+            const hit = item.detail_iou_hit === true;
+            badge.textContent = `map@50: ${percent}%`;
+            badge.classList.toggle("hit", hit);
+            badge.classList.toggle("miss", !hit);
+          } else {
+            // 有 detail 包但该点位无记录：保留占位，不显示虚假重合度
+            badge.textContent = "—";
+            badge.classList.remove("hit", "miss");
+          }
+        }
+      }
+
+      // drawCalibByDefault=true 时无论该点位有无标定点，都保留“恢复原图/绘制标定框”入口；
+      // 但没带 orig_images 的包没有原图可切，入口一并隐藏。
+      const overlayBtn = app.overlayEnabled === true && app.overlayReady === true;
+      if (btn && rawAvailable && (item.has_calib || app.drawCalibByDefault || overlayBtn)) {
+        btn.hidden = false;
+        const vk = `${currentCategory()?.algoType}/${item.imageName}`;
+        if (btn.dataset.vk !== vk) {
+          btn.dataset.vk = vk;
+          // patch-overlay-calib-conflict: overlay 包里三框图已含标定框，
+          // 这个按钮降级为「识别框开关」，不再切 calib_image。
+          if (app.overlayEnabled === true && app.overlayReady === true) {
+            btn.dataset.mode = "overlay";
+            btn.textContent = overlayModeLabel(app.imageMode);
+          } else {
+            btn.dataset.mode = app.drawCalibByDefault ? "calib" : "raw";
+            btn.textContent = app.drawCalibByDefault ? "恢复原图" : "绘制标定框";
+          }
+        }
+      } else if (btn) {
+        btn.hidden = true;
+      }
+
+      const abnormalGroup = $("abnormalGroup");
+      if (abnormalGroup) {
+        // 三种原因常驻可点：未标注时点击即判定为「问题图片」并自动跳转下一个
+        abnormalGroup.hidden = false;
+        const current = String(item.abnormal_type || "");
+        abnormalGroup.querySelectorAll(".abnormal-btn").forEach(btn => {
+          btn.classList.toggle("active", btn.dataset.type === current);
+          const hint = hotkeyHintForType(btn.dataset.type);
+          if (hint) btn.title = `快捷键 ${hint}`;
+        });
+      }
+
+      if (!warn) return;
+      if (item.detail_warn_no_res) {
+        warn.hidden = false;
+        warn.textContent = "[WARN:未检测推理框！]";
+      } else if (item.detail_warn_bad) {
+        warn.hidden = false;
+        warn.textContent = "[WARN:覆盖不合理！]";
+      } else {
+        warn.hidden = true;
+      }
+    }
+
+    // 「问题图片」未选三状态：进入该点位时提示一次（无倒计时、不阻断跳转）
+    let lastAbnormalWarnKey = "";
+    // 「异常点位跳转」本身就是逐张巡查这些点位，跳过去时不再弹这条提示（黄边照旧提示）
+    let suppressAbnormalWarnUntil = 0;
+    function warnUnprocessedAbnormal(item) {
+      const category = currentCategory();
+      if (!category || !item) return;
+      const key = `${category.algoType}/${item.imageName}`;
+      if (!abnormalPending(item)) {
+        if (lastAbnormalWarnKey === key) lastAbnormalWarnKey = "";
+        return;
+      }
+      if (Date.now() < suppressAbnormalWarnUntil) {
+        suppressAbnormalWarnUntil = 0;
+        lastAbnormalWarnKey = key; // 本张已提示过语义上等同处理，切走再回来才重新提示
+        return;
+      }
+      if (lastAbnormalWarnKey === key) return; // 同一张图只提示一次，渲染多次不重复弹
+      lastAbnormalWarnKey = key;
+      showNotice("[WARN:存在异常点位]", false, {tone: "warn"});
+    }
+
+    async function applyAbnormalState(newType, options) {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      const advance = options?.advance === true;
+      const auditStatus = typeof options?.auditStatus === "number" ? options.auditStatus : null;
+      
+      // 乐观更新前端界面
+      item.abnormal_type = newType;
+      if (newType && auditStatus !== null) item.auditStatus = auditStatus;
+      render();
+
+      app.saving = true;
+      try {
+        const resp = await fetch("/api/mark-abnormal", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            index: app.imageIndex,
+            abnormalType: newType,
+            advance,
+            auditStatus
+          })
+        });
+        if (!resp.ok) throw new Error("保存失败");
+        const state = await resp.json();
+        app.saving = false;
+        applyState(state);
+      } catch (e) {
+        app.saving = false;
+        showNotice(e.message, true);
+        render(); // 失败回滚
+      }
+    }
+
+    // 点击/快捷键共用：已绑定同一原因 → 解除绑定；否则判定「问题图片」+ 绑定原因 + 跳下一个
+    function toggleAbnormalType(type) {
+      const item = currentItem();
+      if (!item || !type) return;
+      if (item.abnormal_type === type) {
+        applyAbnormalState("");
+        return;
+      }
+      applyAbnormalState(type, {advance: true, auditStatus: 3});
+    }
+
+    // 清空当前点位状态：回到「未标注」并解绑原因
+    async function clearCurrentStatus() {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      if (!Number(item.auditStatus || 0) && !item.abnormal_type) {
+        showNotice("当前点位已是未标注");
+        return;
+      }
+      app.saving = true;
+      render();
+      try {
+        const response = await fetch("/api/mark", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            index: app.imageIndex,
+            auditStatus: 0,
+            advance: false
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "清空失败");
+        app.saving = false;
+        applyState(result);
+        showNotice("已清空当前点位状态");
+      } catch (error) {
+        app.saving = false;
+        render();
+        showNotice(error.message, true);
+      }
+    }
+
+    document.querySelectorAll(".abnormal-btn").forEach(btn => {
+      btn.addEventListener("click", () => toggleAbnormalType(btn.dataset.type));
+    });
+
+    function findNextAbnormal() {
+      const cat = currentCategory();
+      if (!cat) return null;
+      const len = cat.images.length;
+      if (!len) return null;
+      const start = app.imageIndex + 1;
+      
+      for (let i = 0; i < len; i++) {
+        const idx = (start + i) % len;
+        const it = cat.images[idx];
+        if (it.auditStatus === 3 && !it.abnormal_type) {
+          return { cIdx: app.categoryIndex, iIdx: idx };
+        }
+      }
+      return null;
+    }
+
+    function findGlobalUnprocessedAbnormal() {
+      for (let cIdx = 0; cIdx < app.categories.length; cIdx++) {
+        const cat = app.categories[cIdx];
+        for (let iIdx = 0; iIdx < cat.images.length; iIdx++) {
+          const it = cat.images[iIdx];
+          if (it.auditStatus === 3 && !it.abnormal_type) {
+            return { cIdx, iIdx };
+          }
+        }
+      }
+      return null;
+    }
+
+    $("abnormalJumpButton").addEventListener("click", () => {
+      const target = findNextAbnormal();
+      if (target) {
+        // 逐张巡查异常点位时静默切换，不弹「[WARN:存在异常点位]」
+        suppressAbnormalWarnUntil = Date.now() + 3000;
+        goTo(target.cIdx, target.iIdx).catch(e => showNotice(e.message, true));
+      } else {
+        showNotice("当前类别已无未处理的异常点位");
+      }
+    });
+
+    $("toggleCalibButton").addEventListener("click", () => {
+      const btn = $("toggleCalibButton");
+      const image = $("mainImage");
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item) return;
+
+      // === patch-overlay-calib-conflict ===
+      // overlay 包：按钮在「三框图 ↔ 同底图无框图」之间切，不碰 calib_image。
+      if (btn.dataset.mode === "overlay") {
+        const at = OVERLAY_MODE_CYCLE.indexOf(app.imageMode);
+        app.imageMode = OVERLAY_MODE_CYCLE[(at + 1) % OVERLAY_MODE_CYCLE.length];
+        // patch-overlay-mode-persist
+        app.imageModeUserSet = true;
+        btn.textContent = overlayModeLabel(app.imageMode);
+        const base = `/api/overlay_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+        const next = `${base}?mode=${encodeURIComponent(app.imageMode)}`;
+        image.dataset.baseSrc = next;
+        image.src = `${next}&t=${Date.now()}`;
+        // patch-overlay-image-mode-coord: 只有 default 模式底图被放大
+        app.imageCoordScale = app.imageMode === "default"
+          ? Number(item.imageCoordScale || 1) || 1
+          : 1;
+        renderPointOverlays();
+        renderBoxOverlays();
+        return;
+      }
+      // === /patch-overlay-calib-conflict ===
+      // 始终按原始字段拼接，避免从 image.src 里反解中文名导致二次编码。
+      const nextBase = btn.dataset.mode === "raw"
+        ? `/api/calib_image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`
+        : `/image/${encodeURIComponent(category.algoType)}/${encodeURIComponent(item.imageName)}`;
+      image.dataset.baseSrc = nextBase;
+      image.src = `${nextBase}?t=${Date.now()}`;
+      if (btn.dataset.mode === "raw") {
+        btn.textContent = "恢复原图";
+        btn.dataset.mode = "calib";
+      } else {
+        btn.textContent = "绘制标定框";
+        btn.dataset.mode = "raw";
+      }
+    });
+    /* === /patch-detail-iou === */
+    function viewKey(category, item) {
+      if (!category || !item) return "";
+      return `${category.algoType}/${item.imageName}`;
+    }
+    function currentViewKey() {
+      return viewKey(currentCategory(), currentItem());
+    }
+    function computeFocusState(item) {
+      const image = $("mainImage");
+      const viewport = $("imageViewport");
+      if (!image || !viewport) return { zoom: app.defaultZoom, tx: 0, ty: 0 };
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      const nw = image.naturalWidth;
+      const nh = image.naturalHeight;
+      if (!vw || !vh || !nw || !nh) {
+        return { zoom: app.defaultZoom, tx: 0, ty: 0 };
+      }
+      const containScale = Math.min(vw / nw, vh / nh);
+      const displayW = nw * containScale;
+      const displayH = nh * containScale;
+      const offsetX = (vw - displayW) / 2;
+      const offsetY = (vh - displayH) / 2;
+      if (!item || item.inferred !== true || !Array.isArray(item.bbox) || item.bbox.length !== 4) {
+        return { zoom: app.defaultZoom, tx: 0, ty: 0 };
+      }
+      // patch-overlay-image-mode-coord: bbox 与坐标空间一致，主图放大后要乘比例
+      const cs = Number(app.imageCoordScale) || 1;
+      const [x1, y1, x2, y2] = item.bbox.map(v => Number(v) * cs);
+      const bw = Math.max(1, (x2 - x1) * containScale);
+      const bh = Math.max(1, (y2 - y1) * containScale);
+      let ratio = Number(app.inferenceFocusRatio || 0.75);
+      if (!(ratio > 0)) ratio = 0.75;
+      if (ratio > 1) ratio = 1;
+      const zoomW = (vw * ratio) / bw;
+      const zoomH = (vh * ratio) / bh;
+      let zoom = Math.min(zoomW, zoomH);
+      zoom = Math.max(0.25, Math.min(8, zoom));
+      const cxElem = offsetX + (x1 + x2) / 2 * containScale;
+      const cyElem = offsetY + (y1 + y2) / 2 * containScale;
+      const tx = vw / 2 - cxElem * zoom;
+      const ty = vh / 2 - cyElem * zoom;
+      return { zoom, tx, ty };
+    }
+
+    function applyViewState(state) {
+      const image = $("mainImage");
+      if (!image) return;
+      app.zoom = state.zoom;
+      image.style.transformOrigin = "0 0";
+      image.style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.zoom})`;
+      const zoomReset = $("zoomReset");
+      if (zoomReset) zoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
+    }
+    function ensureViewState() {
+      const key = currentViewKey();
+      if (!key) return null;
+      if (!app.viewStates[key]) {
+        app.viewStates[key] = computeFocusState(currentItem());
+      }
+      return app.viewStates[key];
+    }
+    function zoomAt(clientX, clientY, delta) {
+      const key = currentViewKey();
+      if (!key) return;
+      const viewport = $("imageViewport");
+      const state = app.viewStates[key] || computeFocusState(currentItem());
+      const newZoom = Math.max(0.25, Math.min(8, state.zoom + delta));
+      if (newZoom === state.zoom) return;
+      const rect = viewport.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
+      const px = (mx - state.tx) / state.zoom;
+      const py = (my - state.ty) / state.zoom;
+      const newTx = mx - px * newZoom;
+      const newTy = my - py * newZoom;
+      app.viewStates[key] = { zoom: newZoom, tx: newTx, ty: newTy };
+      applyViewState(app.viewStates[key]);
+    }
+
+    function renderRecognition(value) {
+      const text = String(value ?? "-");
+      const keywords = app.recognitionRedKeywords
+        .map(item => String(item || ""))
+        .filter(Boolean)
+        .sort((left, right) => right.length - left.length);
+      if (!keywords.length) return escapeHtml(text);
+      return renderKeywordSegments(text, keywords, "hit");
+    }
+
+    // 点位名称：accuracy.json 的 pointName 优先；为空时才用设备配置清单的
+    // 「设备点位名称」，最后才回退到点位编码/图片名（与同源清单同口径）。
+    function pointDisplayName(item) {
+      if (!item) return "(未命名点位)";
+      const name = String(item.pointName || "").trim();
+      if (name) return name;
+      const deviceName = String(item.devicePointName || "").trim();
+      if (deviceName) return deviceName;
+      // 点位名缺失时统一回退：点位编码 → 图片名（去扩展名）；两者都空才用占位名
+      const code = String(item.pointCode || "").trim();
+      if (code) return code;
+      const file = String(item.imageName || "").trim();
+      if (file) return file.replace(/\.[^.\\/]+$/, "");
+      return "(未命名点位)";
+    }
+
+    // 设备配置清单状态：仅含 detail_*.zip 的包显示这一行。
+    function refreshDeviceConfigRow() {
+      const row = $("deviceConfigRow");
+      if (!row) return;
+      row.hidden = !app.detailPointNameFallback;
+      const label = $("deviceConfigState");
+      if (!label) return;
+      const cfg = app.deviceConfig;
+      const report = app.pointNameReport || null;
+      const empty = report ? Number(report.empty || 0) : 0;
+      const degraded = report && report.level && report.level !== "ok";
+      if (!cfg) {
+        if (degraded && empty > 0) {
+          // 没有设备配置清单：说明已自动降级，避免用户以为点位名丢了
+          label.textContent = `未导入（${empty} 个点位名缺失，已回退）`;
+          label.className = "device-config-state warn";
+          label.title = String(report.message || "");
+          return;
+        }
+        label.textContent = "未导入";
+        label.className = "device-config-state";
+        label.title = "可导入「电力设备配置*.xlsx」，按设备点位ID显示设备点位名称";
+        return;
+      }
+      const matched = Number(cfg.pointMatched || 0);
+      const total = Number(cfg.pointTotal || 0);
+      label.textContent = `${cfg.file || "设备配置"}（命中 ${matched}/${total}）`;
+      label.className = "device-config-state " + (cfg.consistent ? "ok" : "warn");
+      label.title = String(cfg.message || "");
+    }
+
+    function renderPointName(value) {
+      const text = String(value ?? "-");
+      const keywords = app.pointNameRedKeywords
+        .map(item => String(item || ""))
+        .filter(Boolean)
+        .sort((left, right) => right.length - left.length);
+      const endCharacters = app.pointNameEndOpen ? Math.max(0, Math.floor(Number(app.pointNameEndCharacters || 0))) : 0;
+      const endColor = pointNameEndColor();
+      const visible = pointNameVisibleText(text);
+      if (!keywords.length && !endCharacters && !visible.prefix) return escapeHtml(visible.text);
+      return renderPointNameSegments(visible.text, visible.prefix, keywords, endCharacters, endColor);
+    }
+
+    function renderKeywordSegments(text, keywords, className) {
+      const pattern = new RegExp(keywords.map(escapeRegExp).join("|"), "g");
+      const parts = [];
+      let offset = 0;
+      text.replace(pattern, (match, index) => {
+        parts.push(escapeHtml(text.slice(offset, index)));
+        parts.push(`<span class="${className}">${escapeHtml(match)}</span>`);
+        offset = index + match.length;
+        return match;
+      });
+      parts.push(escapeHtml(text.slice(offset)));
+      return parts.join("");
+    }
+
+    function pointNameVisibleText(text) {
+      const limit = pointNameDisplayLimit();
+      if (text.length <= limit) return {prefix: "", text};
+      return {prefix: "...", text: text.slice(-limit)};
+    }
+
+    function pointNameDisplayLimit() {
+      const node = $("pointName");
+      const width = node?.getBoundingClientRect?.().width || node?.clientWidth || 0;
+      if (!width) return 36;
+      return Math.max(12, Math.floor(width / 12));
+    }
+
+    function renderPointNameSegments(text, prefix, keywords, endCharacters, endColor) {
+      const endStart = endCharacters > 0 ? Math.max(0, text.length - endCharacters) : text.length;
+      const pattern = keywords.length ? new RegExp(keywords.map(escapeRegExp).join("|"), "g") : null;
+      const parts = [];
+      const endStyle = endColor ? ` style="color: ${escapeHtml(endColor)}"` : "";
+
+      const appendPlain = (plainStart, plainEnd) => {
+        if (plainEnd <= plainStart) return;
+        const segment = text.slice(plainStart, plainEnd);
+        if (!segment) return;
+        if (!endColor || plainEnd <= endStart) {
+          parts.push(escapeHtml(segment));
+          return;
+        }
+        if (plainStart >= endStart) {
+          parts.push(`<span class="point-name-end"${endStyle}>${escapeHtml(segment)}</span>`);
+          return;
+        }
+        const prefixText = text.slice(plainStart, endStart);
+        const suffixText = text.slice(endStart, plainEnd);
+        if (prefixText) parts.push(escapeHtml(prefixText));
+        if (suffixText) parts.push(`<span class="point-name-end"${endStyle}>${escapeHtml(suffixText)}</span>`);
+      };
+
+      let offset = 0;
+      if (pattern) {
+        for (const match of text.matchAll(pattern)) {
+          const index = match.index ?? 0;
+          appendPlain(offset, index);
+          parts.push(`<span class="point-name-hit">${escapeHtml(match[0])}</span>`);
+          offset = index + match[0].length;
+        }
+      }
+      appendPlain(offset, text.length);
+      return `${escapeHtml(prefix)}${parts.join("")}`;
+    }
+
+    function pointNameEndColor() {
+      const color = String(app.pointNameEndCharacterColor || "").trim().toLowerCase();
+      const namedColor = {
+        green: "#57d38c",
+        red: "#f06d73",
+        amber: "#f2bf67",
+        yellow: "#f7d774",
+        blue: "#65a9e9",
+        cyan: "#62d6e8",
+        purple: "#c59bff",
+        pink: "#ff9dca",
+        orange: "#ffb56b",
+        white: "#eef3f8",
+      }[color];
+      if (namedColor) return namedColor;
+      if (/^#[0-9a-f]{3,8}$/i.test(color)) return color;
+      if (/^(?:rgb|hsl)a?\([^()]+\)$/i.test(color)) return color;
+      return "";
+    }
+
+    function escapeRegExp(value) {
+      return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, character => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[character]));
+    }
+
+    async function goTo(categoryIndex, imageIndex) {
+      if (app.saving) return;
+      const response = await fetch("/api/navigate", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({categoryIndex, imageIndex})
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "跳转失败");
+      applyState(result);
+    }
+
+    // === patch-interactive-category-hotkey ===
+    async function jumpCategory(delta) {
+      const target = app.categoryIndex + delta;
+      if (target < 0 || target >= app.categories.length) return;
+      await goTo(target, 0);
+    }
+    async function move(delta) {
+      const category = currentCategory();
+      if (!category) return;
+      let nextCategory = app.categoryIndex;
+      let nextImage = app.imageIndex + delta;
+      if (nextImage < 0) {
+        nextCategory -= 1;
+        nextImage = nextCategory >= 0 ? app.categories[nextCategory].images.length - 1 : 0;
+      } else if (nextImage >= category.images.length) {
+        nextCategory += 1;
+        nextImage = nextCategory < app.categories.length ? 0 : category.images.length - 1;
+      }
+      if (nextCategory < 0 || nextCategory >= app.categories.length) return;
+      await goTo(nextCategory, nextImage);
+    }
+
+    async function saveCurrent(advance = false, auditStatus = app.draftStatus) {
+      const category = currentCategory();
+      if (!category || app.saving) return;
+      const itemBefore = currentItem();
+      const hadAbnormal = !!itemBefore?.abnormal_type;
+      app.saving = true;
+      app.draftStatus = auditStatus;
+      // === patch-abnormal-scope-only-problem ===
+      // 判定为「错」(以及「对」/未标注) 时，偏移/模糊/遮掩三状态立刻自动清空
+      if (auditStatus !== 3) {
+        const item = currentItem();
+        if (item && item.abnormal_type) delete item.abnormal_type;
+      }
+      // === /patch-abnormal-scope-only-problem ===
+      render();
+      try {
+        const response = await fetch("/api/mark", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            index: app.imageIndex,
+            auditStatus,
+            advance
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "保存失败");
+        app.saving = false;
+        applyState(result);
+        if (auditStatus === 3 && !hadAbnormal) {
+          // 判定为「问题图片」但还没选偏移/模糊/遮掩：提示一次，不阻断跳转
+          showNotice("[WARN:存在异常点位]", false, {tone: "warn"});
+        } else if (!advance) {
+          showNotice("当前点位已保存");
+        }
+      } catch (error) {
+        app.saving = false;
+        render();
+        throw error;
+      }
+    }
+
+    async function markCurrentCategoryCorrect() {
+      const category = currentCategory();
+      if (!category || app.saving) return;
+      app.saving = true;
+      render();
+      try {
+        const response = await fetch("/api/mark-category-correct", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({algoType: category.algoType})
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "一键为对失败");
+        app.saving = false;
+        applyState(result);
+      } catch (error) {
+        app.saving = false;
+        render();
+        throw error;
+      }
+    }
+
+    async function markSameRecognition() {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      const auditStatus = Number($("sameRecognitionMarkSelect").value);
+      if (![1, 2, 3].includes(auditStatus)) return;
+      app.saving = true;
+      render();
+      try {
+        const response = await fetch("/api/mark-recognition", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            recognition: String(item.recognition || ""),
+            auditStatus
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "批量标注失败");
+        app.saving = false;
+        applyState(result);
+      } catch (error) {
+        app.saving = false;
+        render();
+        throw error;
+      }
+    }
+
+    let lastExportWarnTime = 0;
+    async function exportPackage() {
+      if (!allDone()) return;
+      
+      // export_confirm_abnormal: no 时跳过异常点位提示与 3s 冷却，点击即导出
+      if (app.exportConfirmAbnormal) {
+        const missing = findGlobalUnprocessedAbnormal();
+        if (missing) {
+          const now = Date.now();
+          const diff = now - lastExportWarnTime;
+          if (diff < 3000) {
+            return; // 3秒内冷却防误触
+          } else if (diff < 15000) {
+            // 15秒内二次点击，视为确认，直接向下执行
+          } else {
+            // 首次点击或超时15秒，弹出提示并记录时间
+            lastExportWarnTime = now;
+            showNotice("[WARN:存在异常点位]", false, { tone: "warn", seconds: 3 });
+            return;
+          }
+        }
+      }
+
+      const button = $("exportButton");
+      button.disabled = true;
+      button.textContent = "导出中...";
+      try {
+        const response = await fetch("/api/export", {method: "POST"});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "导出失败");
+        showNotice(`导出完成: ${result.package}`);
+        button.textContent = "已完成";
+        setTimeout(() => {
+          if (app.exitAfterExport) {
+            window.close();
+            return;
+          }
+          window.location.href = "/";
+        }, 500);
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = "导出压缩";
+        showNotice(error.message, true);
+      }
+    }
+
+    $("topStats").addEventListener("click", event => {
+      const button = event.target.closest("[data-category-index]");
+      if (!button || app.saving) return;
+      goTo(Number(button.dataset.categoryIndex), 0).catch(error => showNotice(error.message, true));
+    });
+    $("categorySelect").addEventListener("change", event => {
+      if (app.saving) {
+        event.target.value = String(app.categoryIndex);
+        return;
+      }
+      goTo(Number(event.target.value), 0).catch(error => showNotice(error.message, true));
+    });
+    document.querySelectorAll("[data-status]").forEach(button => {
+      button.addEventListener("click", () => {
+        saveCurrent(true, Number(button.dataset.status)).catch(error => showNotice(error.message, true));
+      });
+    });
+    $("saveButton").addEventListener("click", () => saveCurrent().catch(error => showNotice(error.message, true)));
+    $("markAllCorrectButton").addEventListener("click", () => {
+      markCurrentCategoryCorrect().catch(error => showNotice(error.message, true));
+    });
+    $("firstUnmarkedButton").addEventListener("click", () => {
+      const index = firstUnmarkedIndex(currentCategory());
+      if (index >= 0) goTo(app.categoryIndex, index).catch(error => showNotice(error.message, true));
+    });
+    $("wrongMarkedButton").addEventListener("click", () => {
+      const state = wrongMarkedState(currentCategory(), app.imageIndex);
+      if (state.targetIndex >= 0) {
+        goTo(app.categoryIndex, state.targetIndex).catch(error => showNotice(error.message, true));
+      }
+    });
+    $("problemMarkedButton").addEventListener("click", () => {
+      const state = problemMarkedState(currentCategory(), app.imageIndex);
+      if (state.targetIndex >= 0) {
+        goTo(app.categoryIndex, state.targetIndex).catch(error => showNotice(error.message, true));
+      }
+    });
+    $("sameRecognitionUnmarkedButton").addEventListener("click", () => {
+      const index = firstSameRecognitionIndex(currentCategory(), currentItem());
+      if (index >= 0) goTo(app.categoryIndex, index).catch(error => showNotice(error.message, true));
+    });
+    $("sameRecognitionMarkButton").addEventListener("click", () => {
+      markSameRecognition().catch(error => showNotice(error.message, true));
+    });
+    $("previousButton").addEventListener("click", () => move(-1).catch(error => showNotice(error.message, true)));
+    $("nextButton").addEventListener("click", () => move(1).catch(error => showNotice(error.message, true)));
+    // Agent 代理：接收 AlgorithmWeb 工作区的 postMessage，等同用户点击上一张/下一张。
+    window.addEventListener("message", event => {
+      const msg = event.data;
+      if (!msg || msg.type !== "algorithmweb-agent-step") return;
+      const step = msg.direction === "prev" ? -1 : 1;
+      const count = Math.max(1, Math.min(200, Number(msg.count || 1)));
+      let badge = document.getElementById("agent-step-badge");
+      if (!badge) {
+        badge = document.createElement("div");
+        badge.id = "agent-step-badge";
+        badge.style.cssText = "position:fixed;right:16px;top:16px;z-index:9999;padding:6px 12px;border-radius:16px;background:#1769c2;color:#fff;font:12px Arial,'Microsoft YaHei',sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.2)";
+        document.body.appendChild(badge);
+      }
+      badge.textContent = "agent代理 · 逐个检查";
+      badge.style.display = "block";
+      window.clearTimeout(window.__agentBadgeTimer);
+      window.__agentBadgeTimer = window.setTimeout(() => { badge.style.display = "none"; }, 6000);
+      let done = 0;
+      const runStep = () => {
+        if (done >= count) return;
+        done += 1;
+        Promise.resolve(move(step))
+          .catch(error => showNotice(error.message, true))
+          .finally(() => { if (done < count) window.setTimeout(runStep, 160); });
+      };
+      runStep();
+    });
+    $("exportButton").addEventListener("click", () => exportPackage().catch(error => showNotice(error.message, true)));
+    $("autoClickToggle").addEventListener("click", toggleAutoClick);
+    $("autoClickSelect").addEventListener("change", event => {
+      const value = Number(event.target.value);
+      if (!Number.isFinite(value) || value <= 0) return;
+      app.autoClickDelay = value;
+      refreshAutoClickUI();
+      if (app.autoClickEnabled) scheduleAutoClickTimer();
+    });
+    $("autoClickStatusSelect").addEventListener("change", event => {
+      const value = Number(event.target.value);
+      if (![1, 2, 3].includes(value)) return;
+      app.autoClickStatus = value;
+      refreshAutoClickUI();
+      if (app.autoClickEnabled) scheduleAutoClickTimer();
+    });
+    // === patch: point-name-search (v4 input + button) ===
+    function normalizeSearchKeyword(text) {
+      if (!text) return "";
+      return String(text)
+        .replace(/\u3000/g, "")
+        .replace(/\u00a0/g, "")
+        .replace(/\u200b/g, "")
+        .replace(/\ufeff/g, "")
+        .replace(/[\s\t\r\n]+/g, "");
+    }
+
+    function readClipboardByPasteEvent() {
+      return new Promise((resolve, reject) => {
+        const overlay = document.createElement("div");
+        overlay.id = "clipboard-paste-overlay";
+        overlay.style.cssText = [
+          "position:fixed", "inset:0", "z-index:9999",
+          "background:rgba(0,0,0,0.55)",
+          "display:flex", "align-items:center", "justify-content:center",
+          "font-family:'Microsoft YaHei','Segoe UI',sans-serif"
+        ].join(";");
+        const panel = document.createElement("div");
+        panel.style.cssText = [
+          "background:#19222c", "border:1px solid #334150",
+          "border-radius:8px", "padding:20px 24px",
+          "min-width:380px", "color:#eef3f8",
+          "box-shadow:0 8px 28px #0008", "text-align:center"
+        ].join(";");
+        panel.innerHTML =
+          '<div style="margin-bottom:12px;font-size:14px;">'
+          + '当前浏览器不允许直接读取剪贴板<br>'
+          + '请按 <b>Ctrl+V</b> 粘贴点位名称（按 <b>Esc</b> 取消）'
+          + '</div>'
+          + '<input id="clipboard-paste-input" type="text" autocomplete="off" '
+          + 'placeholder="可直接在此处输入" '
+          + 'style="width:100%;height:32px;padding:0 8px;border:1px solid #334150;'
+          + 'border-radius:4px;background:#202c38;color:#eef3f8;font:inherit;'
+          + 'outline:none;box-sizing:border-box;" />';
+        overlay.appendChild(panel);
+        document.body.appendChild(overlay);
+
+        const input = overlay.querySelector("#clipboard-paste-input");
+        input.focus();
+
+        const cleanup = () => {
+          try { overlay.remove(); } catch (e) { /* ignore */ }
+          document.removeEventListener("keydown", onKey, true);
+        };
+        const onKey = (event) => {
+          if (event.key === "Escape") {
+            cleanup();
+            reject(new Error("已取消"));
+          }
+        };
+        document.addEventListener("keydown", onKey, true);
+
+        input.addEventListener("paste", (event) => {
+          const text = (event.clipboardData || window.clipboardData)
+            .getData("text") || "";
+          event.preventDefault();
+          cleanup();
+          if (text) resolve(text);
+          else reject(new Error("剪贴板内容为空"));
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            const text = input.value || "";
+            cleanup();
+            if (text) resolve(text);
+            else reject(new Error("未输入内容"));
+          }
+        });
+      });
+    }
+
+    async function readClipboardText() {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text) return text;
+        } catch (err) {
+          // 权限被拒 / 非安全上下文：落到粘贴回退
+        }
+      }
+      return await readClipboardByPasteEvent();
+    }
+
+    async function searchPointName() {
+      const btn = $("pointSearchButton");
+      const input = $("pointSearchInput");
+      let rawKeyword = "";
+
+      // 1) 输入框有内容 -> 使用输入内容
+      if (input && input.value && input.value.trim()) {
+        rawKeyword = input.value;
+      } else {
+        // 2) 输入框为空 -> 尝试读取剪贴板
+        try {
+          rawKeyword = await readClipboardText();
+        } catch (err) {
+          const message = err && err.message ? err.message : String(err);
+          showNotice("无法读取剪贴板：" + message, true);
+          return;
+        }
+        if (input && rawKeyword) input.value = rawKeyword;
+      }
+
+      const keyword = normalizeSearchKeyword(rawKeyword);
+      if (!keyword) {
+        showNotice("搜索内容为空或无有效字符", true);
+        return;
+      }
+
+      btn.classList.add("searching");
+      btn.textContent = "搜索中...";
+      try {
+        const response = await fetch("/api/search", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({keyword})
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          showNotice(result.error || "未找到匹配点位", true);
+          return;
+        }
+        applyState(result);
+        showNotice(`已跳转: ${result.matchedPointName || keyword}`);
+      } finally {
+        btn.classList.remove("searching");
+        btn.textContent = "搜索";
+      }
+    }
+    ['projectSN', 'stationSN', 'stationName'].forEach(field => {
+      const input = document.getElementById(field + 'Input');
+      if (!input) return;
+      input.addEventListener('blur', () => {
+        saveMetadataField(field).catch(error => showNotice(error.message, true));
+      });
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          input.blur();
+        }
+      });
+    });
+    $("pointSearchButton").addEventListener("click", () => {
+      searchPointName().catch(error => showNotice(error.message, true));
+    });
+    $("pointSearchInput").addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        searchPointName().catch(error => showNotice(error.message, true));
+      }
+    });
+    $("zoomOut").addEventListener("click", () => {
+      const viewport = $("imageViewport");
+      const rect = viewport.getBoundingClientRect();
+      zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, -0.25);
+    });
+    $("zoomIn").addEventListener("click", () => {
+      const viewport = $("imageViewport");
+      const rect = viewport.getBoundingClientRect();
+      zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, 0.25);
+    });
+    $("zoomReset").addEventListener("click", () => {
+      const key = currentViewKey();
+      if (!key) return;
+      app.viewStates[key] = computeFocusState(currentItem());
+      applyViewState(app.viewStates[key]);
+    });
+    $("imageViewport").addEventListener("wheel", event => {
+      event.preventDefault();
+      const delta = event.deltaY < 0 ? 0.1 : -0.1;
+      zoomAt(event.clientX, event.clientY, delta);
+    }, {passive: false});
+    (function setupPanDrag() {
+      const viewport = $("imageViewport");
+      let dragState = null;
+      viewport.style.cursor = "grab";
+      viewport.addEventListener("mousedown", event => {
+        if (event.button !== 0 || app.calibrateMode || app.boxCalibrateMode) return;
+        const key = currentViewKey();
+        if (!key) return;
+        const state = app.viewStates[key] || computeFocusState(currentItem());
+        if (!state) return;
+        app.viewStates[key] = state;
+        dragState = {
+          key,
+          startX: event.clientX,
+          startY: event.clientY,
+          startTx: state.tx,
+          startTy: state.ty,
+        };
+        viewport.style.cursor = "grabbing";
+        event.preventDefault();
+      });
+      document.addEventListener("mousemove", event => {
+        if (!dragState) return;
+        const state = app.viewStates[dragState.key];
+        if (!state) return;
+        state.tx = dragState.startTx + (event.clientX - dragState.startX);
+        state.ty = dragState.startTy + (event.clientY - dragState.startY);
+        applyViewState(state);
+      });
+      document.addEventListener("mouseup", () => {
+        if (!dragState) return;
+        dragState = null;
+        viewport.style.cursor = "grab";
+      });
+    })();
+    let lastAbnormalKeyTime = 0;
+    let abnormalKeySequence = -1;
+
+    document.addEventListener("keydown", event => {
+      // === patch-annotation-overlay ===
+      // 识别框未渲染完：标注快捷键一律不响应
+      if (app.overlayEnabled === true && app.overlayReady !== true) return;
+      // === /patch-annotation-overlay ===
+      const tagName = event.target?.tagName;
+      if (tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA" || app.saving) return;
+
+      // 偏移/模糊/遮掩 快捷键：与点击按钮完全等价（绑定/解绑 + 判定问题图片 + 跳下一个）
+      const typeByHotkey = abnormalHotkeyAllowed(event) && !event.repeat ? abnormalTypeByHotkey(event.key) : "";
+      if (typeByHotkey) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleAbnormalType(typeByHotkey);
+        return;
+      }
+
+      // 空格：清空当前点位状态（回到「未标注」）
+      const clearHotkey = normalizeHotkeyKey(app.abnormalHotkeys?.clear || "");
+      if (clearHotkey && abnormalHotkeyAllowed(event) && normalizeHotkeyKey(event.key) === clearHotkey) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) clearCurrentStatus();
+        return;
+      }
+
+      // 异常快捷键处理
+      if (app.abnormalHotkey && event.key === app.abnormalHotkey) {
+        event.preventDefault();
+        const item = currentItem();
+        if (!item || (item.auditStatus !== 2 && item.auditStatus !== 3)) {
+          return; // 仅异常点位有效
+        }
+
+        const now = Date.now();
+        const diff = now - lastAbnormalKeyTime;
+        lastAbnormalKeyTime = now;
+
+        const types = ["偏移", "模糊", "遮掩", "失误"];
+        const currentType = item.abnormal_type || "";
+        let currentSeq = types.indexOf(currentType);
+        
+        let targetType = "";
+        if (diff < 300) {
+          targetType = ""; // 极速双击清除
+        } else {
+          if (currentSeq === -1) {
+             targetType = types[0]; // 无状态时首次按下给偏移
+          } else {
+             targetType = types[(currentSeq + 1) % types.length]; // 循环切换
+          }
+        }
+        
+        applyAbnormalState(targetType);
+        return;
+      }
+      
+      if (event.key === (app.webHotkeys.prev_category || "4")) {
+        event.preventDefault();
+        if (app.autoClickEnabled) scheduleAutoClickTimer();
+        jumpCategory(-1).catch(error => showNotice(error.message, true));
+      } else if (event.key === (app.webHotkeys.next_category || "6")) {
+        event.preventDefault();
+        if (app.autoClickEnabled) scheduleAutoClickTimer();
+        jumpCategory(1).catch(error => showNotice(error.message, true));
+      } else if (hotkeyMatches(event, "previous")) {
+        event.preventDefault();
+        if (app.autoClickEnabled) scheduleAutoClickTimer();
+        move(-1).catch(error => showNotice(error.message, true));
+      } else if (hotkeyMatches(event, "next")) {
+        event.preventDefault();
+        if (app.autoClickEnabled) scheduleAutoClickTimer();
+        move(1).catch(error => showNotice(error.message, true));
+      } else if (hotkeyMatches(event, "correct")) {
+        event.preventDefault();
+        if (app.autoClickEnabled) scheduleAutoClickTimer();
+        saveCurrent(true, 1).catch(error => showNotice(error.message, true));
+      } else if (hotkeyMatches(event, "problem")) {
+        event.preventDefault();
+        if (app.autoClickEnabled) scheduleAutoClickTimer();
+        saveCurrent(true, 3).catch(error => showNotice(error.message, true));
+      } else if (hotkeyMatches(event, "wrong")) {
+        event.preventDefault();
+        if (app.autoClickEnabled) scheduleAutoClickTimer();
+        saveCurrent(true, 2).catch(error => showNotice(error.message, true));
+      } else if (hotkeyMatches(event, "auto_click_toggle") && !event.repeat) {
+        event.preventDefault();
+        toggleAutoClick();
+      }
+    });
+    // === patch: replace-image ===
+    $("replaceImageButton").addEventListener("click", () => {
+      if (app.saving) return;
+      const item = currentItem();
+      if (!item) return;
+      $("replaceImageInput").click();
+    });
+    $("replaceImageInput").addEventListener("change", async (event) => {
+      const input = event.target;
+      const file = input.files && input.files[0];
+      input.value = "";
+      if (!file) return;
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item) return;
+      const button = $("replaceImageButton");
+      button.disabled = true;
+      button.textContent = "替换中...";
+      try {
+        const response = await fetch(
+          `/api/replace-image?algoType=${encodeURIComponent(category.algoType)}&imageName=${encodeURIComponent(item.imageName)}`,
+          {
+            method: "POST",
+            headers: {"Content-Type": "application/octet-stream"},
+            body: file
+          }
+        );
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "替换图片失败");
+        applyState(result);
+        const image = $("mainImage");
+        if (image && !image.hidden) {
+          const base = image.src.split("?")[0];
+          image.src = `${base}?t=${Date.now()}`;
+        }
+        showNotice("图片已替换");
+      } catch (error) {
+        showNotice(error.message, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = "替换图片";
+      }
+    });
+
+    // === device-point-name-xlsx ===
+    $("deviceConfigButton").addEventListener("click", () => {
+      if (app.saving) return;
+      $("deviceConfigInput").click();
+    });
+    $("deviceConfigInput").addEventListener("change", async (event) => {
+      const input = event.target;
+      const file = input.files && input.files[0];
+      input.value = "";
+      if (!file) return;
+      const button = $("deviceConfigButton");
+      button.disabled = true;
+      button.textContent = "导入中...";
+      try {
+        const response = await fetch(`/api/device-config?filename=${encodeURIComponent(file.name)}`, {
+          method: "POST",
+          headers: {"Content-Type": "application/octet-stream"},
+          body: file
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "导入设备配置失败");
+        applyState(payload.state && typeof payload.state === "object" ? payload.state : {});
+        const cfg = payload.deviceConfig || {};
+        if (cfg.consistent === true) {
+          showNotice(`设备配置已导入：${cfg.stationText || ""}（命中 ${cfg.pointMatched}/${cfg.pointTotal}）`);
+        } else {
+          showNotice(`设备配置与压缩包疑似不是同一个：${cfg.stationText || ""} / 命中 ${cfg.pointMatched}/${cfg.pointTotal}`, true);
+        }
+      } catch (error) {
+        showNotice(error.message, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = "设备配置清单";
+      }
+    });
+    // === /device-point-name-xlsx ===
+    
+    $("editRecognitionButton").addEventListener("click", async () => {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      const input = $("editRecognitionInput");
+      const newRecognition = input.value;
+      if (newRecognition === String(item.recognition || "")) {
+        showNotice("内容无变化");
+        return;
+      }
+      app.saving = true;
+      render();
+      try {
+        const response = await fetch("/api/update-recognition", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            index: app.imageIndex,
+            recognition: newRecognition
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "修改失败");
+        app.saving = false;
+        applyState(result);
+        showNotice("识别结果已更新");
+      } catch (error) {
+        app.saving = false;
+        render();
+        throw error;
+      }
+    });
+
+    $("inferButton").addEventListener("click", async () => {
+      const category = currentCategory();
+      const item = currentItem();
+      if (!category || !item || app.saving) return;
+      const btn = $("inferButton");
+      btn.disabled = true;
+      btn.textContent = "推理中...";
+      try {
+        const points = app.calibrationPoints.map(p => ({ ...p }));
+        const helpers = points.length > 0 ? { points } : null;
+        const calibration = app.calibrationBoxes.map(b => [b.x1, b.y1, b.x2, b.y2]);
+        const response = await fetch("/api/infer-image", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            algoType: category.algoType,
+            imageName: item.imageName,
+            helpers: helpers,
+            calibration: calibration.length > 0 ? calibration : null
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "推理失败");
+        
+        const r = result.result || {};
+        const desc = String(r.desc || "");
+        const cats = (r.categories || []).map(c => c.display_name || c.class_name || "").filter(Boolean);
+        let infoText = desc || (cats.length ? cats.join(" / ") : "推理完成，无识别结果");
+        if (app.calibrationPoints.length > 0 || app.calibrationBoxes.length > 0) {
+            infoText += `
+(已应用标定: ${app.calibrationPoints.length} 个点, ${app.calibrationBoxes.length} 个框)`;
+        }
+        $("algoResultText").textContent = infoText;
+        const stateResp = await fetch("/api/state");
+        const stateJson = await stateResp.json();
+        if (stateResp.ok) applyState(stateJson);
+        const image = $("mainImage");
+        if (image && !image.hidden) {
+            const base = image.src.split("?")[0];
+            image.src = `${base}?t=${Date.now()}`;
+        }
+        showNotice("推理完成");
+      } catch (error) {
+        showNotice(error.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "模型推理";
+      }
+    });
+
+    /* 标定按钮已移除，面板常驻显示 */
+
+    let boxCalibrateTimeout = null;
+    function setCalibrationMode(mode) {
+        app.calibrateMode = mode === "point";
+        app.boxCalibrateMode = mode === "box";
+        $("startPointCalibrate").classList.toggle("active", app.calibrateMode);
+        $("boxCalibrateToggle").classList.toggle("active", app.boxCalibrateMode);
+        const img = $("mainImage");
+        if (img) img.style.cursor = (app.calibrateMode || app.boxCalibrateMode) ? "crosshair" : "default";
+        
+        if (boxCalibrateTimeout) {
+            clearTimeout(boxCalibrateTimeout);
+            boxCalibrateTimeout = null;
+        }
+        if (app.boxCalibrateMode) {
+            boxCalibrateTimeout = setTimeout(() => {
+                if (app.boxCalibrateMode && !app.boxDrag) {
+                    setCalibrationMode("");
+                    showNotice("画框超时，已恢复拖拽");
+                }
+            }, 5000);
+        }
+    }
+    $("startPointCalibrate").addEventListener("click", () => {
+        setCalibrationMode(app.calibrateMode ? "" : "point");
+        if (app.calibrateMode) showNotice("点击图片进行标定点，再次点击按钮结束标定");
+    });
+    $("boxCalibrateToggle").addEventListener("click", () => {
+        setCalibrationMode(app.boxCalibrateMode ? "" : "box");
+        if (app.boxCalibrateMode) showNotice("请拖拽画框（5秒内未操作将自动退出）");
+    });
+    $("clearCalibrate").addEventListener("click", () => {
+        if (app.calibrationPoints) app.calibrationPoints.length = 0;
+        if (app.calibrationBoxes) app.calibrationBoxes.length = 0;
+        renderCalibrationPoints();
+        renderCalibrationBoxes();
+        renderPointOverlays();
+        renderBoxOverlays();
+    });
+    $("boxCalibrateToggle").addEventListener("click", () => {
+        setCalibrationMode(app.boxCalibrateMode ? "" : "box");
+        if (app.boxCalibrateMode) showNotice("在图片上拖拽画矩形标定框，再次点击按钮结束");
+    });
+    $("clearCalibrate").addEventListener("click", () => {
+        if (app.calibrationPoints) app.calibrationPoints.length = 0;
+        if (app.calibrationBoxes) app.calibrationBoxes.length = 0;
+        renderCalibrationPoints();
+        renderCalibrationBoxes();
+        renderPointOverlays();
+        renderBoxOverlays();
+    });
+    $("boxCalibrateToggle").addEventListener("click", () => {
+        setCalibrationMode(app.boxCalibrateMode ? "" : "box");
+        if (app.boxCalibrateMode) showNotice("在图片上拖拽画矩形标定框，再次点击按钮结束");
+    });
+    $("clearCalibrate").addEventListener("click", () => {
+        app.calibrationPoints = [];
+        app.calibrationBoxes = [];
+        renderCalibrationPoints();
+        renderCalibrationBoxes();
+    });
+    function imageContentRect(img) {
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = natW(img) / natH(img);
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.textContent = String(value);
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    (function setupBoxCalibration() {
+        const viewport = $("imageViewport");
+        const img = $("mainImage");
+        viewport.addEventListener("mousedown", event => {
+            if (!app.boxCalibrateMode || event.button !== 0) return;
+            const r = imageContentRect(img);
+            if (!r) return;
+            const sx = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+            const sy = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
+            app.boxDrag = { sx, sy, clientX: event.clientX, clientY: event.clientY, startX: event.clientX, startY: event.clientY };
+            if (boxCalibrateTimeout) {
+                clearTimeout(boxCalibrateTimeout);
+                boxCalibrateTimeout = null;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mousemove", event => {
+            if (!app.boxDrag) return;
+            app.boxDrag.clientX = event.clientX;
+            app.boxDrag.clientY = event.clientY;
+            const vr = viewport.getBoundingClientRect();
+            let preview = document.getElementById("boxPreview");
+            if (!preview) {
+                preview = document.createElement("div");
+                preview.id = "boxPreview";
+                preview.className = "box-preview";
+                viewport.appendChild(preview);
+            }
+            preview.style.display = "block";
+            preview.style.left = (Math.min(event.clientX, app.boxDrag.startX) - vr.left) + "px";
+            preview.style.top = (Math.min(event.clientY, app.boxDrag.startY) - vr.top) + "px";
+            preview.style.width = Math.abs(event.clientX - app.boxDrag.startX) + "px";
+            preview.style.height = Math.abs(event.clientY - app.boxDrag.startY) + "px";
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mouseup", event => {
+            if (!app.boxDrag) return;
+            const r = imageContentRect(img);
+            if (r) {
+                const ex = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+                const ey = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
+                const x1 = Math.round(Math.max(0, Math.min(app.boxDrag.sx, ex)));
+                const y1 = Math.round(Math.max(0, Math.min(app.boxDrag.sy, ey)));
+                const x2 = Math.round(Math.min(natW(img), Math.max(app.boxDrag.sx, ex)));
+                const y2 = Math.round(Math.min(natH(img), Math.max(app.boxDrag.sy, ey)));
+                if (x2 - x1 >= 2 && y2 - y1 >= 2) {
+                    if (app.calibrationBoxes) {
+                        app.calibrationBoxes.length = 0; // 全局唯一，替换旧框
+                    }
+                    app.calibrationBoxes.push({ x1, y1, x2, y2 });
+                    renderCalibrationBoxes();
+                }
+            }
+            app.boxDrag = null;
+            const preview = document.getElementById("boxPreview");
+            if (preview) preview.style.display = "none";
+            setCalibrationMode(""); // 画框完成，退出模式，恢复拖动
+        }, true);
+    })();
+
+    function imageContentRect(img) {
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = natW(img) / natH(img);
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.textContent = String(value);
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    window.addEventListener("resize", () => {
+      renderPointOverlays();
+      renderBoxOverlays();
+    });
+    (function setupBoxCalibration() {
+        const viewport = $("imageViewport");
+        const img = $("mainImage");
+        let drag = null;
+        viewport.addEventListener("mousedown", event => {
+            if (!app.boxCalibrateMode || event.button !== 0) return;
+            const r = imageContentRect(img);
+            if (!r) return;
+            const sx = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+            const sy = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
+            drag = { sx, sy, clientX: event.clientX, clientY: event.clientY, startX: event.clientX, startY: event.clientY };
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mousemove", event => {
+            if (!drag) return;
+            drag.clientX = event.clientX;
+            drag.clientY = event.clientY;
+            const vr = viewport.getBoundingClientRect();
+            let preview = document.getElementById("boxPreview");
+            if (!preview) {
+                preview = document.createElement("div");
+                preview.id = "boxPreview";
+                preview.className = "box-preview";
+                viewport.appendChild(preview);
+            }
+            preview.style.display = "block";
+            preview.style.left = (Math.min(event.clientX, drag.startX) - vr.left) + "px";
+            preview.style.top = (Math.min(event.clientY, drag.startY) - vr.top) + "px";
+            preview.style.width = Math.abs(event.clientX - drag.startX) + "px";
+            preview.style.height = Math.abs(event.clientY - drag.startY) + "px";
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        document.addEventListener("mouseup", event => {
+            if (!drag) return;
+            const r = imageContentRect(img);
+            if (r) {
+                const ex = Math.max(0, Math.min(natW(img), (event.clientX - r.left) / r.width * natW(img)));
+                const ey = Math.max(0, Math.min(natH(img), (event.clientY - r.top) / r.height * natH(img)));
+                const x1 = Math.round(Math.max(0, Math.min(drag.sx, ex)));
+                const y1 = Math.round(Math.max(0, Math.min(drag.sy, ey)));
+                const x2 = Math.round(Math.min(natW(img), Math.max(drag.sx, ex)));
+                const y2 = Math.round(Math.min(natH(img), Math.max(drag.sy, ey)));
+                if (x2 - x1 >= 2 && y2 - y1 >= 2) {
+                    app.calibrationBoxes.push({ x1, y1, x2, y2 });
+                    renderCalibrationBoxes();
+                }
+            }
+            drag = null;
+            const preview = document.getElementById("boxPreview");
+            if (preview) preview.style.display = "none";
+        }, true);
+    })();
+    function imageContentRect(img) {
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = natW(img) / natH(img);
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.textContent = String(value);
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    window.addEventListener("resize", () => {
+      renderPointOverlays();
+      renderBoxOverlays();
+    });
+    function imageContentRect(img) {
+        if (!img || img.hidden || !natW(img) || !natH(img)) return null;
+        const rect = img.getBoundingClientRect();
+        const naturalRatio = natW(img) / natH(img);
+        const rectRatio = rect.width / rect.height;
+        let left = rect.left, top = rect.top, width = rect.width, height = rect.height;
+        if (naturalRatio > rectRatio) {
+            height = rect.width / naturalRatio;
+            top = rect.top + (rect.height - height) / 2;
+        } else {
+            width = rect.height * naturalRatio;
+            left = rect.left + (rect.width - width) / 2;
+        }
+        return { left, top, width, height };
+    }
+    function renderPointOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".point-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationPoints.forEach((p, i) => {
+            const el = document.createElement("div");
+            el.className = "point-overlay";
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            el.title = `点 ${i + 1}: ${value}`;
+            el.style.left = (r.left + p.x / natW(img) * r.width - vr.left) + "px";
+            el.style.top = (r.top + p.y / natH(img) * r.height - vr.top) + "px";
+            container.appendChild(el);
+        });
+    }
+    function renderBoxOverlays() {
+        const container = $("imageViewport");
+        if (!container) return;
+        container.querySelectorAll(".box-overlay").forEach(el => el.remove());
+        const img = $("mainImage");
+        const r = imageContentRect(img);
+        if (!r) return;
+        const vr = container.getBoundingClientRect();
+        app.calibrationBoxes.forEach(b => {
+            const el = document.createElement("div");
+            el.className = "box-overlay";
+            const x1 = r.left + b.x1 / natW(img) * r.width - vr.left;
+            const y1 = r.top + b.y1 / natH(img) * r.height - vr.top;
+            const x2 = r.left + b.x2 / natW(img) * r.width - vr.left;
+            const y2 = r.top + b.y2 / natH(img) * r.height - vr.top;
+            el.style.left = x1 + "px";
+            el.style.top = y1 + "px";
+            el.style.width = (x2 - x1) + "px";
+            el.style.height = (y2 - y1) + "px";
+            container.appendChild(el);
+        });
+    }
+    window.addEventListener("resize", () => {
+      renderPointOverlays();
+      renderBoxOverlays();
+    });
+    $("mainImage").addEventListener("click", e => {
+        if (!app.calibrateMode) return;
+        const r = imageContentRect(e.target);
+        if (!r) return;
+        const x = Math.round((e.clientX - r.left) / r.width * e.target.naturalWidth);
+        const y = Math.round((e.clientY - r.top) / r.height * e.target.naturalHeight);
+        const idx = app.calibrationPoints.length;
+        app.calibrationPoints.push({x, y, stage: 3, value: idx + 1});
+        renderCalibrationPoints();
+        renderPointOverlays();
+    });
+
+    function renderCalibrationPoints() {
+        const list = $("calibrationPointList");
+        if (!list) return;
+        list.innerHTML = app.calibrationPoints.map((p, i) => {
+            const value = p.value === undefined || p.value === null || p.value === "" ? (i + 1) : p.value;
+            return `<div class="calibration-point-item">
+              <span>${i + 1}</span>
+              <input type="number" step="any" value="${String(value).replace(/"/g, "&quot;")}" data-index="${i}" class="calibration-value-input" title="点数值">
+            </div>`;
+        }).join("");
+        list.querySelectorAll(".calibration-value-input").forEach(input => {
+            input.addEventListener("change", event => {
+                const idx = Number(event.target.dataset.index);
+                const raw = event.target.value.trim();
+                if (!app.calibrationPoints[idx]) return;
+                if (raw === "") {
+                    delete app.calibrationPoints[idx].value;
+                } else {
+                    const num = Number(raw);
+                    app.calibrationPoints[idx].value = Number.isFinite(num) ? num : raw;
+                }
+            });
+        });
+    }
+    function renderCalibrationBoxes() {
+        const list = $("calibrationBoxList");
+        if (!list) return;
+        list.innerHTML = app.calibrationBoxes.map((b, i) =>
+            `<div class="calibration-point-item">框${i + 1}: (${b.x1},${b.y1})-(${b.x2},${b.y2})</div>`
+        ).join("");
+        renderBoxOverlays();
+    }
+
+    $("mainImage").addEventListener("error", () => {
+      $("mainImage").hidden = true;
+      $("emptyImage").hidden = false;
+    });
+    $("mainImage").addEventListener("load", () => {
+      const state = ensureViewState();
+      if (state) {
+        applyViewState(state);
+        // drawCalibByDefault 的标定框由 render() 直接选用 /api/calib_image 图片，
+        // 这里不再自动进入“框标定”拖拽模式，避免鼠标变十字并误画框。
+        renderBoxOverlays();
+        renderPointOverlays();
+      }
+    });
+
+    // === patch: compact-ui-v2 ===
+    (function injectCompactStyles() {
+      if (document.getElementById("patch-compact-ui-v2")) return;
+      const style = document.createElement("style");
+      style.id = "patch-compact-ui-v2";
+      style.textContent = `
+.workspace {
+  grid-template-columns: 132px minmax(0, 1fr) var(--ref-width, 120px) !important;
+  gap: 8px !important;
+}
+.info-panel {
+  padding: 6px !important;
+}
+.section-title {
+  font-size: 10px !important;
+  margin-bottom: 6px !important;
+}
+.meta { margin-bottom: 6px !important; }
+.meta-row { padding-bottom: 3px !important; grid-template-columns: 34px minmax(0, 1fr) !important; }
+.meta-row dt { font-size: 11px !important; }
+.meta-row dd { font-size: 11px !important; }
+.labels {
+  gap: 3px !important;
+  margin-bottom: 6px !important;
+}
+.labels .label {
+  font-size: 10px !important;
+  padding: 2px 5px !important;
+}
+.auto-click-row {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 4px !important;
+  margin: 0 0 6px !important;
+}
+.auto-click-primary, .auto-click-status {
+  display: contents !important;
+}
+.auto-click-toggle {
+  min-height: 22px !important;
+  padding: 2px 6px !important;
+  font-size: 10px !important;
+  flex: 0 0 auto !important;
+}
+.auto-click-select {
+  height: 22px !important;
+  font-size: 10px !important;
+  padding: 0 2px !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+.status-actions {
+  gap: 4px !important;
+}
+.status-actions button {
+  min-height: 26px !important;
+  padding: 3px 6px !important;
+  font-size: 11px !important;
+  text-align: center !important;
+}
+.save-row {
+  gap: 4px !important;
+  margin-top: 6px !important;
+}
+.save-row button {
+  padding: 3px 6px !important;
+  min-height: 22px !important;
+  font-size: 11px !important;
+}
+.save-state {
+  font-size: 10px !important;
+}
+.search-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  margin-bottom: 16px !important;
+}
+.search-row input {
+  display: block !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  height: 22px !important;
+  padding: 0 6px !important;
+  font-size: 10px !important;
+  font-family: inherit !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 4px !important;
+  background: var(--panel-strong) !important;
+  color: var(--text) !important;
+  box-sizing: border-box !important;
+  outline: none !important;
+}
+.search-row input::placeholder {
+  font-size: 10px !important;
+  color: var(--muted) !important;
+}
+.search-row input:focus {
+  border-color: var(--blue) !important;
+}
+.search-row button {
+  flex: 0 0 auto !important;
+  min-height: 22px !important;
+  padding: 2px 8px !important;
+  font-size: 10px !important;
+  background: var(--panel-strong);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.search-row button.searching {
+  background: #1f4e78 !important;
+  border-color: #57d38c !important;
+  color: #57d38c !important;
+  font-weight: 700;
+}
+@media (max-width: 1100px) {
+  .workspace { grid-template-columns: 120px minmax(0, 1fr) !important; }
+}
+`;
+      document.head.appendChild(style);
+    })();
+
+    (function setupRefResize() {
+      let resizing = false;
+      const handle = $("refResize");
+      if (!handle) return;
+      handle.addEventListener("mousedown", event => {
+        if (event.button !== 0) return;
+        resizing = true;
+        event.preventDefault();
+        document.body.style.userSelect = "none";
+      });
+      document.addEventListener("mousemove", event => {
+        if (!resizing) return;
+        const width = Math.max(100, Math.min(600, window.innerWidth - event.clientX));
+        document.documentElement.style.setProperty("--ref-width", width + "px");
+      });
+      document.addEventListener("mouseup", () => {
+        if (!resizing) return;
+        resizing = false;
+        document.body.style.userSelect = "";
+      });
+    })();
+    (function setupRefResize() {
+      let resizing = false;
+      const handle = $("refResize");
+      if (!handle) return;
+      handle.addEventListener("mousedown", event => {
+        if (event.button !== 0) return;
+        resizing = true;
+        event.preventDefault();
+        document.body.style.userSelect = "none";
+      });
+      document.addEventListener("mousemove", event => {
+        if (!resizing) return;
+        const width = Math.max(100, Math.min(600, window.innerWidth - event.clientX));
+        document.documentElement.style.setProperty("--ref-width", width + "px");
+        renderPointOverlays();
+        renderBoxOverlays();
+      });
+      document.addEventListener("mouseup", () => {
+        if (!resizing) return;
+        resizing = false;
+        document.body.style.userSelect = "";
+      });
+    })();
+    fetch("/api/state")
+      .then(response => response.json().then(result => {
+        if (!response.ok) throw new Error(result.error || "读取失败");
+        return result;
+      }))
+      .then(result => {
+        applyState(result);
+      })
+      .catch(error => showNotice(error.message, true));
+
+    // AI MCP 适配：页面轮询事件，AI 写入三状态/导出后自动刷新，避免手工 F5。
+    let aiEventCursor = 0;
+    let aiEventPolling = false;
+    async function pollAiReviewEvents() {
+      if (aiEventPolling) return;
+      aiEventPolling = true;
+      try {
+        const response = await fetch(`/api/ai/events?after=${aiEventCursor}`);
+        if (!response.ok) return;
+        const result = await response.json();
+        const events = Array.isArray(result.events) ? result.events : [];
+        let needsStateRefresh = false;
+        let needsReload = false;
+        for (const event of events) {
+          aiEventCursor = Math.max(aiEventCursor, Number(event.seq || 0));
+          if (event.type === "decisions_applied" || event.type === "batch_undone") needsStateRefresh = true;
+          if (event.type === "exported" || event.type === "export_undone") needsReload = true;
+        }
+        if (needsReload) {
+          location.reload();
+          return;
+        }
+        if (needsStateRefresh) {
+          const stateResp = await fetch("/api/state");
+          const stateData = await stateResp.json();
+          if (stateResp.ok) applyState(stateData);
+        }
+      } catch (error) {
+        // AI 事件轮询失败不影响人工审核。
+      } finally {
+        aiEventPolling = false;
+      }
+    }
+    window.setInterval(pollAiReviewEvents, 1200);
+  </script>
+</body>
+</html>

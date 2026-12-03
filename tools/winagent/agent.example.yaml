@@ -1,0 +1,39 @@
+# Windows 爬取守护程序配置。复制为 agent.yaml 后按本机路径修改。
+# agent.yaml 含 token，不要提交到仓库。
+#
+# 在 Windows 上编译（不要把 DrissionPage 打进 exe）：
+#   cd tools/winagent
+#   cargo build --release
+# 产物是 target/release/winagent.exe。旁边放 agent.yaml、模型源码和已登录的 Edge 配置目录。
+# 启动：winagent.exe D:\WinAgent\agent.yaml
+#
+# 防火墙只放行 Linux / WSL 网段访问 18765。
+# Linux 的 authority.yaml 里 Windows_Agent.base_url 填这台 Windows 的地址，不要填 WSL 自己的 127.0.0.1。
+# edge_path 留空时，脚本按现有逻辑自己找 Edge。填写后，文件必须存在，否则探活失败。
+# 模型目录名默认：
+#   weekly     -> Weekly-Report-Print-tag-0.0.8+python
+#   annotation -> Model-Annotation-tag-0.1.1+python
+# 需要别的目录名时再加 model_dirs。
+#
+# log.terminal 为 true 时，任务栏小窗口里显示日志，只保留最近 50 行。
+# exe 同目录的 run.log 每次整份覆写，同样只留这 50 行。
+# 关掉任务栏里的 WinAgent 小窗口即退出。
+log:
+  terminal: true
+  max_lines: 50
+  file: run.log
+listen: 0.0.0.0:18765
+token: change-me
+python: C:/software/python311/python.exe
+models_root: D:/AlgorithmWeb/model
+jobs_root: D:/WinAgent/jobs
+edge_path: ""
+profiles:
+  weekly: D:/WinAgent/profiles/weekly
+  annotation: D:/WinAgent/profiles/annotation
+scripts:
+  weekly:
+    - date_review/src/1.open.py
+  annotation:
+    - src/1.task_id.py
+    - src/2.model.py

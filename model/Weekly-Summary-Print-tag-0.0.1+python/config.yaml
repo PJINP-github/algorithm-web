@@ -1,0 +1,60 @@
+summary:
+  sheet_name: 工作计划
+  filter_column: 审核负责人
+  allowed_owners:
+    - 潘金平
+    - 齐佳乐
+
+  # 自动拆子表：多 sheet 输入时先拆出「工作计划」再读
+  auto_split: true
+  # 拆分后文件命名模板（放 output 目录）
+  split_filename: "工作计划.xlsx"
+
+  # 时间窗口过滤：近 N 天内的记录；0 表示关闭
+  week_window_days: 25
+  # 时间列优先级：取第一个有值的列
+  date_columns:
+    - 创建时间
+    - 实际完成日期
+    - 计划完成日期
+
+  output_template: "会议表述_{owner}_{date}.md"
+  brief_output_template: "粗略表述_{owner}_{date}.md"
+
+  section_titles:
+    done: "1、完成了什么"
+    found: "2、发现了什么问题"
+    solved: "3、解决了什么问题"
+    unresolved: "4、未处理的问题进展"
+    eta: "5、未完成的任务预计完成时间"
+
+  done_status_values:
+    - 已完成
+  pending_status_values:
+    - 未逾期
+    - 超时未完成
+
+  empty_placeholder: "（暂无）"
+
+  brief_top_n: 4
+  brief_problem_keywords:
+    - 不准
+    - 失败
+    - 模糊
+    - 偏移
+  brief_done_categories:
+    update:
+      - 算法更新
+    callback:
+      - 数据回传
+
+  # === appended by patch-weekly-summary-brief ===
+  # 第二句：取“当前准确率”升序的前 N 个站名（去重）；0 表示不输出该句。
+  brief_problem_stations: 2
+
+  # 第一句括号内：本列按当前 owner 求和，作为“共完成 X 个数据审核”。
+  # 空字符串或列不存在时不输出该段。
+  brief_audit_count_column: "本周数据审核数量"
+
+  # 第三句固定文案；留空则不输出该句。
+  brief_iteration_text: "已迭代更新的站点的算法准确率都有所提升，也已按需求协调现场配合处理算法问题并给出处理方案文档，同时继续模型训练和站点算法消缺工作。"

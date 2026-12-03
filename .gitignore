@@ -1,0 +1,137 @@
+# ====================================================================
+# .gitignore — AlgorithmWeb
+#
+# 策略：白名单
+#   - model 目录下“只录指定的 10 类扩展名”，其他一律不录。
+#   - 新增模型、任意深度：只要文件扩展名在白名单里，自动纳入。
+#   - 不需要为新模型再改这个文件。
+#
+# 白名单扩展名：
+#   .md  .py  .js  .rs  .html  .css  .yaml  .yml  .sh  .bat  .json
+#
+# 强制排除区优先级最高：目录被排除后，里面的白名单文件也不会录。
+# ====================================================================
+
+# ----------------------------------------------------------------
+# 根目录
+# ----------------------------------------------------------------
+/*
+!/.gitignore
+!/.gitattributes
+!/package.json
+!/README.md 
+!/todo.db
+!/src/
+!/Document/
+!/model/
+!/run.bat
+!/tools/
+
+!/Cargo.toml
+!/Dockerfile
+!/.dockerignore
+!/docker_run.sh
+!/docker_unpack.sh
+
+
+# 根目录运行产物
+/todo.db-shm
+/todo.db-wal
+/.portal_recycle/
+/.portal_tmp/
+
+# ----------------------------------------------------------------
+# tools：只排除备份与 Python 缓存
+# ----------------------------------------------------------------
+/tools/**/.backup-*/
+/tools/**/.backup-all-*/
+/tools/**/__pycache__/
+/tools/**/*.pyc
+/tools/protect/*
+/tools/codeLook/segments
+/tools/model-repleace
+# ====================================================================
+# model 层
+# ====================================================================
+
+# 1) 先排除 model 下所有内容（文件与目录）
+/model/**
+
+# 2) 放行所有目录，让 Git 能进入并匹配内部文件
+!/model/**/
+
+# 3) 白名单：只录这 10 类扩展名
+!/model/**/*.md
+!/model/**/*.py
+!/model/**/*.js
+!/model/**/*.rs
+!/model/**/*.html
+!/model/**/*.css
+!/model/**/*.yaml
+!/model/**/*.yml
+!/model/**/*.sh
+!/model/**/*.bat
+!/model/**/*.json
+
+# ====================================================================
+# 强制排除区（放在白名单之后，优先级最高）
+# 目录一旦被排除，内部的文件（含白名单类型）也不会录入。
+# ====================================================================
+
+# ---------- 浏览器 profile ----------
+# 包含登录态、Cookie、扩展的 .js/.json，属敏感且体积大。
+/model/**/chrome/
+/model/**/chromium_user_data/
+
+# ---------- 虚拟环境与缓存 ----------
+/model/**/.venv/
+/model/**/venv/
+/model/**/venv_linux/
+/model/**/__pycache__/
+/model/**/*.pyc
+/model/**/.runtime-cache/
+
+# ---------- 运行时产物目录 ----------
+# 里面可能含 .json/.yaml 中间文件，需整体排除，避免被白名单误录。
+/model/**/.portal_tmp/
+/model/**/.portal_recycle/
+/model/**/portal_inputs/
+/model/**/portal_outputs/
+/model/**/output/
+/model/**/newwrap/
+/model/**/meter_output_*/
+
+# ---------- 用户数据与日志 ----------
+/model/**/Work-txt/
+/model/**/date_review/0Work/
+/model/**/date_review/portal_data/
+/model/**/date_review/portal_upload*/
+/model/**/date_review/portal_work/
+/model/**/annotations.sqlite3
+/model/**/annotations.sqlite3-*
+/model/**/log.txt
+/model/**/*.log
+/dist
+/
+# ---------- 第三方算法库副本 ----------
+# trueno3 的 src 是第三方全量副本，体积大。
+# 若需要录入，删掉这一行（或加 ! 放行）。
+/model/trueno3_src-master-0.0.10/src/
+
+# ====================================================================
+# 追加例外区
+# ====================================================================
+# 需要放行某条被排除的内容时，把 `!` 规则加在这里（越靠后越优先）。
+#
+# 例 1：录入某模型 xlsx 模板
+#   !/model/My-Model/templates/*.xlsx
+#
+# 例 2：录入某模型的 src 全量（含非白名单类型）
+#   !/model/My-Model/src/
+#   !/model/My-Model/src/**
+#
+# 例 3：完全不录某个模型
+#   /model/Some-Model/
+#
+# 例 4：追加放行新扩展名（如 .ipynb）
+#   !/model/**/*.ipynb*

@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "D:\\Code\\18.algorithm-web\\model\\trueno3_src-master-0.0.10\\datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "3817ac8edb15d8dc59be70c303da60434e2acf1754fc27a7ae5fc1e636ace616",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}

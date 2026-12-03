@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>导入离线包</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10151b;
+      --panel: #19222c;
+      --panel-strong: #202c38;
+      --line: #334150;
+      --text: #eef3f8;
+      --muted: #9eacba;
+      --green: #57d38c;
+      --red: #f06d73;
+      --blue: #65a9e9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif;
+    }
+    button, input { font: inherit; }
+    button, .file-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 38px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel-strong);
+      color: var(--text);
+      cursor: pointer;
+      padding: 8px 14px;
+      text-decoration: none;
+    }
+    button:hover:not(:disabled), .file-button:hover { border-color: var(--blue); }
+    button:disabled { cursor: not-allowed; opacity: .45; }
+    .flow {
+      display: grid;
+      grid-template-rows: 54px minmax(0, 1fr);
+      min-height: 100vh;
+      padding: 10px;
+      gap: 10px;
+    }
+    .topbar, .import-panel {
+      border: 1px solid var(--line);
+      background: var(--panel);
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+    }
+    .brand { font-size: 16px; font-weight: 700; }
+    .import-panel {
+      display: grid;
+      align-content: center;
+      justify-items: center;
+      gap: 18px;
+      min-height: 0;
+      padding: 28px;
+    }
+    .import-box {
+      width: min(720px, 100%);
+      display: grid;
+      gap: 14px;
+    }
+    h1 { margin: 0; font-size: 24px; letter-spacing: 0; }
+    .selected {
+      min-height: 44px;
+      padding: 11px 12px;
+      border: 1px solid var(--line);
+      background: #141c24;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .primary {
+      border-color: var(--green);
+      background: #173c2a;
+      color: var(--green);
+      font-weight: 700;
+    }
+    .notice {
+      min-height: 24px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .notice.error { color: var(--red); }
+    /* === device-point-name-xlsx === */
+    .config-block {
+      display: grid;
+      gap: 10px;
+      padding: 14px 14px 16px;
+      border: 1px solid var(--line);
+      background: #141c24;
+    }
+    .config-block[hidden], .config-result[hidden] { display: none; }
+    .config-title { font-weight: 700; }
+    .config-hint { color: var(--muted); }
+    .config-result {
+      display: grid;
+      gap: 4px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      background: #101820;
+      word-break: break-all;
+    }
+    .config-result.ok { border-color: var(--green); }
+    .config-result.warn { border-color: var(--red); }
+    .config-result.ok .verdict { color: var(--green); }
+    .config-result.warn .verdict { color: var(--red); }
+    .config-result .verdict { font-weight: 700; }
+    /* === /device-point-name-xlsx === */
+    input[type="file"] { position: absolute; left: -9999px; }
+  </style>
+</head>
+<body>
+  <main class="flow">
+    <header class="topbar">
+      <div class="brand">巡视点位确认</div>
+      <div>导入离线包</div>
+    </header>
+    <section class="import-panel">
+      <div class="import-box">
+        <h1>导入离线包</h1>
+        <input id="packageInput" type="file" accept=".zip,application/zip,application/x-zip-compressed">
+        <div id="selectedFile" class="selected">未选择文件</div>
+        <div class="actions">
+          <label class="file-button" for="packageInput">选择压缩包</label>
+          <button id="uploadButton" class="primary" type="button" disabled>导入离线包</button>
+          <button id="startButton" class="primary" type="button" hidden>开始标注</button>
+        </div>
+        <div id="notice" class="notice"></div>
+        <div id="configBlock" class="config-block" hidden>
+          <div class="config-title">设备配置清单（可选）</div>
+          <div class="config-hint">该压缩包包含 detail_*.zip，可导入「电力设备配置*.xlsx」，标注页将优先显示「设备点位名称」。</div>
+          <input id="configInput" type="file" accept=".xlsx,.xlsm">
+          <div id="configSelected" class="selected">未选择文件</div>
+          <div class="actions">
+            <label class="file-button" for="configInput">选择设备配置 xlsx</label>
+            <button id="configButton" type="button" disabled>导入设备配置</button>
+            <button id="resetButton" type="button" hidden>重新选择压缩包</button>
+          </div>
+          <div id="configResult" class="config-result" hidden></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>
+    const input = document.getElementById("packageInput");
+    const selectedFile = document.getElementById("selectedFile");
+    const uploadButton = document.getElementById("uploadButton");
+    const startButton = document.getElementById("startButton");
+    const notice = document.getElementById("notice");
+    // === device-point-name-xlsx ===
+    const configInput = document.getElementById("configInput");
+    const configSelected = document.getElementById("configSelected");
+    const configButton = document.getElementById("configButton");
+    const configBlock = document.getElementById("configBlock");
+    const configResult = document.getElementById("configResult");
+    const resetButton = document.getElementById("resetButton");
+    let currentConfig = null;
+    let importedPackageName = "";
+    // === /device-point-name-xlsx ===
+    let currentFile = null;
+
+    function setNotice(message, isError = false) {
+      notice.textContent = message || "";
+      notice.classList.toggle("error", isError);
+    }
+
+    // === device-point-name-xlsx ===
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, ch => (
+        {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]
+      ));
+    }
+
+    function resetConfigPanel() {
+      currentConfig = null;
+      configInput.value = "";
+      configSelected.textContent = "未选择文件";
+      configButton.disabled = true;
+      configResult.hidden = true;
+      resetButton.hidden = true;
+    }
+    // === /device-point-name-xlsx ===
+
+    input.addEventListener("change", () => {
+      currentFile = input.files && input.files[0] ? input.files[0] : null;
+      selectedFile.textContent = currentFile ? `${currentFile.name} (${Math.ceil(currentFile.size / 1024)} KB)` : "未选择文件";
+      uploadButton.disabled = !currentFile;
+      startButton.hidden = true;
+      configBlock.hidden = true;
+      resetConfigPanel();
+      setNotice("");
+    });
+
+    uploadButton.addEventListener("click", async () => {
+      if (!currentFile) return;
+      uploadButton.disabled = true;
+      uploadButton.textContent = "导入中...";
+      startButton.hidden = true;
+      configBlock.hidden = true;
+      resetConfigPanel();
+      setNotice("正在导入离线包");
+      try {
+        const response = await fetch(`/api/import?filename=${encodeURIComponent(currentFile.name)}`, {
+          method: "POST",
+          headers: {"Content-Type": "application/octet-stream"},
+          body: currentFile
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "导入失败");
+        importedPackageName = result.sourcePackage || result.package || currentFile.name;
+        const station = result.stationName ? `（站点：${result.stationName}）` : "";
+        startButton.hidden = false;
+        configBlock.hidden = !result.detailAvailable;
+        if (result.detailAvailable) {
+          setNotice(`导入完成：${importedPackageName}${station}\n该压缩包含 detail_*.zip，可继续导入设备配置清单`);
+        } else {
+          setNotice(`导入完成：${importedPackageName}${station}\n该压缩包不含 detail_*.zip，无需导入设备配置清单`);
+        }
+      } catch (error) {
+        uploadButton.disabled = false;
+        setNotice(error.message, true);
+      } finally {
+        uploadButton.textContent = "导入离线包";
+      }
+    });
+
+    // === device-point-name-xlsx ===
+    configInput.addEventListener("change", () => {
+      currentConfig = configInput.files && configInput.files[0] ? configInput.files[0] : null;
+      configSelected.textContent = currentConfig
+        ? `${currentConfig.name} (${Math.ceil(currentConfig.size / 1024)} KB)`
+        : "未选择文件";
+      configButton.disabled = !currentConfig;
+      configResult.hidden = true;
+      resetButton.hidden = true;
+    });
+
+    configButton.addEventListener("click", async () => {
+      if (!currentConfig) return;
+      configButton.disabled = true;
+      configButton.textContent = "导入中...";
+      try {
+        const response = await fetch(`/api/device-config?filename=${encodeURIComponent(currentConfig.name)}`, {
+          method: "POST",
+          headers: {"Content-Type": "application/octet-stream"},
+          body: currentConfig
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "导入失败");
+        const cfg = payload.deviceConfig || {};
+        const consistent = cfg.consistent === true;
+        configResult.hidden = false;
+        configResult.className = "config-result " + (consistent ? "ok" : "warn");
+        configResult.innerHTML = [
+          `<div>设备配置：${escapeHtml(cfg.file || currentConfig.name)}（明细 ${Number(cfg.rows || 0)} 行）</div>`,
+          `<div>变电站名称：${escapeHtml(cfg.stationText || "（空）")}</div>`,
+          `<div>压缩包：${escapeHtml(cfg.packageName || importedPackageName)}（站点：${escapeHtml(cfg.packageStation || "未知")}）</div>`,
+          `<div>点位ID命中：${Number(cfg.pointMatched || 0)}/${Number(cfg.pointTotal || 0)}</div>`,
+          `<div class="verdict">${consistent ? "✔ 归属一致，可以开始标注" : "⚠ 归属不一致，请点击「重新选择压缩包」"}</div>`
+        ].join("");
+        resetButton.hidden = consistent;
+        setNotice(consistent ? "设备配置导入完成" : "设备配置与压缩包疑似不是同一个，请重新选择", !consistent);
+      } catch (error) {
+        configResult.hidden = true;
+        resetButton.hidden = true;
+        setNotice(error.message, true);
+      } finally {
+        configButton.disabled = !currentConfig;
+        configButton.textContent = "导入设备配置";
+      }
+    });
+
+    resetButton.addEventListener("click", async () => {
+      resetButton.disabled = true;
+      try {
+        await fetch("/api/reset", {method: "POST"});
+      } catch (error) {
+        // 忽略网络异常：下面仍然刷新页面
+      }
+      window.location.reload();
+    });
+    // === /device-point-name-xlsx ===
+
+    startButton.addEventListener("click", async () => {
+      // === patch-annotation-overlay ===
+      // 含 detail_*.zip 的包：识别框全部渲染完才允许进入标注页。
+      if (app.overlayEnabled && !app.overlayReady) {
+        const label = startButton.textContent;
+        startButton.disabled = true;
+        let failures = 0;
+        while (app.overlayEnabled && !app.overlayReady && failures < 30) {
+          startButton.textContent = app.overlayTotal > 0
+            ? `渲染识别框 ${app.overlayDone}/${app.overlayTotal}...`
+            : "准备识别框...";
+          await new Promise(resolve => setTimeout(resolve, 500));
+          try {
+            const response = await fetch("/api/state");
+            const state = await response.json();
+            app.overlayReady = state.overlayReady === true;
+            app.overlayDone = Number(state.overlayDone || 0);
+            app.overlayTotal = Number(state.overlayTotal || 0);
+          } catch (error) {
+            failures += 1;
+          }
+        }
+        startButton.disabled = false;
+        startButton.textContent = label;
+      }
+      // === /patch-annotation-overlay ===
+      window.location.href = "/";
+    });
+  </script>
+</body>
+</html>
